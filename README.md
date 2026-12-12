@@ -1,261 +1,219 @@
 # TGramDrive
 
-A modern, secure file storage application that leverages Telegram's infrastructure for storing and managing files. Built with React (frontend) and Express.js (backend), featuring JWT authentication and a Progressive Web App (PWA) interface.
+Zero-backend, local-first Telegram-backed virtual file manager built with **Flutter** for **iOS, Android, macOS, Windows, Linux, and Web**.
 
-## Features
+TGramDrive connects directly to Telegram data centers via MTProto (`TDLib` over Dart FFI on native platforms, `tdweb.js` WASM on Web) and stores your virtual folder tree, full-text index, tags, and notes in a local **SQLite** database (`WAL` + `FTS5` on native, `sqlite3.wasm` + IndexedDB VFS on Web).
 
-- **Secure File Storage**: Files are stored directly on Telegram's servers, ensuring high availability and security.
-- **User Authentication**: JWT-based authentication with Telegram session management.
-- **File Management**: Upload, download, and organize files in folders.
-- **Cross-Platform**: Works on desktop and mobile via PWA.
-- **Real-time Sync**: Offline support with IndexedDB for local caching.
-- **Responsive UI**: Built with Tailwind CSS and Framer Motion for smooth animations.
+---
 
-## Tech Stack
+## Features & Architecture Highlights
 
-### Frontend
+- **Direct MTProto (`lib/data/tdlib/`):**
+  - **Native (`TdlibTelegramGateway`):** Binds to `libtdjson` via Dart FFI (`td_create_client_id`, `td_send`, `td_receive`, `td_execute`) with `td_receive` running in a dedicated background isolate.
+  - **Web (`TdwebTelegramGateway`):** Bridges to `web/tdlib/tdweb.js` WASM via `dart:js_interop` and `web/tgram_bridge.js`.
+  - Supports phone + OTP, Two-Step Verification (2FA), QR code login, and automatic **2,000 MiB** (Standard) vs **4,000 MiB** (Telegram Premium) single-file tier detection.
+- **Local-First SQLite (`lib/data/db/`):**
+  - Per-account isolated database (`accounts/<userId>/tgramdrive_local.db` on native; `tgramdrive_db_<userId>` IndexedDB VFS on Web).
+  - Native WAL mode (`busy_timeout = 5000`), `FTS5` (`unicode61`) full-text search across file names, notes, and custom tags, O(1) virtual folder moves, virtual copy references, and Trash/Restore.
+- **Permission-Gated Saved Messages Sync (`lib/data/sync/`):**
+  - Explicitly prompts before writing `tgramdrive_index.v1.db.gz` to **Saved Messages** (`Allow & Enable Cloud Sync` vs `Use Local Cache Only`).
+  - Debounces index mutations (`3s` debounce / `15s` max wait) and edits the index message in-place (`editMessageMedia`).
+  - Conflict-safe merge uses node-level Last-Write-Wins (`updated_at`) and preserves colliding folders as `<Name> (Conflict Copy)`.
+  - If the index file is deleted from Saved Messages, the app continues operating from local SQLite and shows a **Restore Sync File** banner.
+- **Rate-Limit-Safe Channel Indexer (`ChannelIndexer`):**
+  - Incrementally scans mounted Channels, Supergroups, and Saved Messages in pages of 100 messages with automatic `FLOOD_WAIT_X` backoff.
+- **Byte-Range Streaming & Bounded LRU Cache (`lib/data/streaming/`):**
+  - **Native (`RangeStreamServer`):** Loopback HTTP server (`127.0.0.1:<ephemeral_port>`) translating `Range: bytes=start-end` into TDLib chunk reads for instant video/audio scrubbing (`media_kit`).
+  - **Web (`WebStreamServerAdapter` + `web/stream_sw.js`):** Service Worker serving HTTP `206 Partial Content` responses under `/tgram_stream/<nodeId>` (with blob fallback while activating).
+  - Bounded LRU preview cache (`500 MB – 50 GB`, default `2 GB`) stored on disk (native) or IndexedDB (Web) that preserves offline-pinned files when clearing or evicting cache.
+- **Native OS Integrations:**
+  - Desktop drag-and-drop (`desktop_drop`) and keyboard shortcuts (`Cmd/Ctrl+F`, `Cmd/Ctrl+N`, `F2`, `Delete`, `Space`, `Backspace`).
+  - Incoming Android `ACTION_SEND` / `ACTION_SEND_MULTIPLE` & iOS/macOS Share Sheet targets (`lib/data/sharing/share_handler.dart`) with cold-start buffering.
+  - Deep links / App Links (`tgramdrive://...` and `https://tgramdrive.app/...`) via `AppLinkHandler`.
+  - Biometric App Lock (`local_auth`) and OS-backed credential storage (`flutter_secure_storage`).
 
-- **React 19** with TypeScript
-- **Vite** for build tooling
-- **Tailwind CSS** for styling
-- **React Router** for navigation
-- **Framer Motion** for animations
-- **IndexedDB** (via idb-keyval) for offline storage
-- **PWA** with Service Worker
+---
 
-### Backend
+## Project Structure
 
-- **Express.js** with Node.js
-- **Telegram API** (gram.js) for file operations
-- **MongoDB** with Mongoose for metadata storage
-- **JWT** for authentication
-- **Multer** for file uploads
-- **CORS** and security middleware
-
-## Prerequisites
-
-- Node.js >= 18.0.0
-- MongoDB database (local or cloud, e.g., MongoDB Atlas)
-- Telegram API credentials (get from [my.telegram.org](https://my.telegram.org))
-
-## Installation
-
-1. Clone the repository:
-
-   ```bash
-   git clone https://github.com/kiran-venugopal/TGramDrive.git
-   cd TGramDrive
-   ```
-
-2. Install dependencies:
-
-   ```bash
-   npm install
-   ```
-
-3. Set up environment variables (see below).
-
-## Environment Variables
-
-Create a `.env` file in the `server/` directory with the following variables:
-
-```env
-PORT=3000
-TELEGRAM_API_ID=your_telegram_api_id
-TELEGRAM_API_HASH=your_telegram_api_hash
-MONGODB_URI=mongodb://localhost:27017/tgramdrive
-JWT_SECRET=your_jwt_secret_key
-SESSION_ENCRYPTION_KEY=your_session_encryption_key
+```text
+lib/
+├── main.dart                  # Entrypoint (MediaKit init + ProviderScope)
+├── app/
+│   ├── app.dart               # Root TGramDriveApp routing (Lock / Login / Onboarding / Workspace)
+│   ├── router/app_providers.dart  # Riverpod state (Settings, Auth, Workspace controllers)
+│   └── theme/                 # Dark Slate / AMOLED / Light themes & typography
+├── core/
+│   ├── config/                # TelegramConfig (API ID & Hash defaults / --dart-define)
+│   ├── platform/              # Conditional native vs web platform bridges
+│   ├── security/              # BiometricService & per-account SecureStore
+│   └── utils/                 # FLOOD_WAIT_X parser, UUIDv7, formatters
+├── data/
+│   ├── db/                    # SQLite schema, FTS5 search, snapshot export/merge, openers
+│   ├── models/                # AuthState, FsNode, SourceChannel, SyncStatus, TagItem, TransferTask
+│   ├── sharing/               # ShareHandler & AppLinkHandler
+│   ├── streaming/             # RangeStreamServer / stream_sw.js & CacheManager
+│   ├── sync/                  # SavedMessagesSync & ChannelIndexer
+│   └── tdlib/                 # TelegramGateway, TdlibFfi, TdlibTelegramGateway, TdwebTelegramGateway, DemoTelegramGateway
+└── ui/
+    ├── screens/               # Login, ChannelSelection, Workspace, Preview, Settings, BiometricLock
+    └── widgets/               # Dialogs, banners, file tiles, tag manager, upload drop panel
+web/                           # Web entrypoint, tdweb.js WASM, sqlite3.wasm, stream_sw.js, tgram_bridge.js
+test/                          # Unit & widget tests (using DemoTelegramGateway & MemorySecretStore)
+docs/
+├── architecture.html          # Interactive system architecture diagram (open in any browser)
+└── agent/                     # Agent-facing architecture & requirements documentation
 ```
 
-### Getting Telegram API Credentials
+---
 
-1. Go to [my.telegram.org](https://my.telegram.org) and log in with your phone number.
-2. Click on "Create application" (or use an existing one).
-3. Fill in the required fields (App title, Short name, etc.).
-4. Copy the `api_id` and `api_hash` to your `.env` file.
+## Getting Started
 
-**Important**: Use production API credentials, not test credentials. Test credentials (api_id starting with small numbers like 12345) only work with test phone numbers and have limitations. Production credentials allow login with any real Telegram phone number.
+### Prerequisites
 
-### Notes
+- **Flutter SDK** (Dart SDK `^3.14.0` per `pubspec.yaml`)
+- **Native platforms:** `libtdjson` shared library (see below)
+- **Web:** Served over HTTP/HTTPS (required for `sqlite3.wasm`, `tdweb.js` WASM, and `stream_sw.js` Service Worker)
 
-- `MONGODB_URI`: Use your MongoDB connection string.
-- `JWT_SECRET`: A strong, random string for signing JWT tokens.
-- `SESSION_ENCRYPTION_KEY`: A 32-character key for encrypting Telegram sessions.
-
-## Running in Development Mode
-
-### Frontend Only
+### Install, Analyze & Test
 
 ```bash
-cd client
-npm run dev
+flutter pub get
+flutter analyze --no-fatal-infos
+flutter test
 ```
 
-Opens at `http://localhost:5173`
-
-### Backend Only
+Run a single test suite if needed:
 
 ```bash
-cd server
-npm run dev
+flutter test test/core_and_sync_test.dart
+flutter test test/widget_test.dart
+flutter test test/app_links_and_sharing_test.dart
 ```
 
-Runs on `http://localhost:3000` with nodemon for auto-restart.
+> Unit and widget tests use `DemoTelegramGateway` and `MemorySecretStore` and do not require `libtdjson` or network access.
 
-### Full Stack (Recommended)
+### Telegram API Credentials
 
-1. Start the backend:
+No Telegram API credentials are committed to this repository. Supply your API ID and API Hash from [my.telegram.org](https://my.telegram.org) via an untracked `.env` file (see [`.env.example`](./.env.example)) or `--dart-define`:
 
-   ```bash
-   cd server
-   npm run dev
-   ```
+```bash
+cp .env.example .env
+# Edit .env with TELEGRAM_API_ID and TELEGRAM_API_HASH
+```
 
-2. In a new terminal, start the frontend:
+Alternatively, pass credentials inline on any `run` or `build` command:
 
-   ```bash
-   cd client
-   npm run dev
-   ```
+```bash
+--dart-define=TELEGRAM_API_ID=YOUR_ID --dart-define=TELEGRAM_API_HASH=YOUR_HASH
+```
 
-3. Open `http://localhost:5173` in your browser.
+### Development Commands
 
-The frontend will proxy API requests to the backend.
+Check connected devices and toolchain health:
 
-## Building for Production
+```bash
+flutter doctor -v
+flutter devices
+```
 
-1. Build the entire project:
+Run in debug/dev mode (hot reload `r`, hot restart `R`):
 
-   ```bash
-   npm run build
-   ```
+```bash
+# Web (Chrome)
+flutter run -d chrome --dart-define-from-file=.env
 
-   This installs client dependencies, builds the frontend to `client/dist`, and installs server dependencies.
+# Web Server (fixed port, useful for headless/browser testing)
+flutter run -d web-server --web-port=8080 --dart-define-from-file=.env
 
-2. Start the production server:
-   ```bash
-   npm start
-   ```
-   Runs on `http://localhost:3000`.
+# Mobile & Desktop
+flutter run -d android --dart-define-from-file=.env
+flutter run -d ios --dart-define-from-file=.env
+flutter run -d macos --dart-define-from-file=.env
+flutter run -d linux --dart-define-from-file=.env
+flutter run -d windows --dart-define-from-file=.env
+```
 
-## How the Backend Works
+### Build Commands
 
-The backend is an Express.js server that acts as a bridge between the frontend and Telegram's API:
+Add `--build-name=1.0.0 --build-number=1` to any release build command to override the version in `pubspec.yaml`.
 
-### Key Components
+#### Web
 
-- **Authentication Routes** (`/api/auth`): Handle user login/logout using Telegram sessions.
-- **File Routes** (`/api/files`): Manage file operations (upload, download, list) via Telegram API.
-- **Folder Routes** (`/api/folders`): Organize files into folders using MongoDB metadata.
-- **Client Manager**: Maintains Telegram client instances per user session.
-- **Database Models**: Store user info, file/folder mappings in MongoDB.
+```bash
+flutter build web --release --dart-define-from-file=.env
 
-### File Storage Flow
+# Serve the built bundle locally over HTTP (required for WASM & Service Worker)
+python3 -m http.server 8080 --bind 127.0.0.1 --directory build/web
+```
 
-1. User uploads a file via frontend.
-2. Backend receives the file and uploads it to Telegram using the user's session.
-3. File metadata (Telegram message ID, size, etc.) is stored in MongoDB.
-4. Downloads retrieve the file from Telegram and stream it to the user.
+#### Android
 
-### Security
+```bash
+# Split APKs per ABI (arm64-v8a, armeabi-v7a, x86_64)
+flutter build apk --release --split-per-abi --dart-define-from-file=.env
 
-- All routes are protected with JWT middleware.
-- Telegram sessions are encrypted and stored securely.
-- CORS is configured to allow the frontend origin.
+# Universal APK
+flutter build apk --release --dart-define-from-file=.env
 
-## How Authentication Works
+# Google Play App Bundle (AAB)
+flutter build appbundle --release --dart-define-from-file=.env
+```
 
-1. **Login Process**:
-   - User enters phone number on frontend.
-   - Backend sends verification code via Telegram API.
-   - User enters code; backend creates a Telegram session.
-   - JWT token is issued and stored in HTTP-only cookies.
+> If `android/key.properties` exists, release builds sign with your release keystore; otherwise Gradle falls back to debug signing (`android/app/build.gradle.kts`).
 
-2. **Session Management**:
-   - Telegram sessions are encrypted and stored in the database.
-   - JWT tokens expire and require re-authentication.
+#### iOS & macOS
 
-3. **Logout**:
-   - Destroys the Telegram session and clears the JWT token.
+```bash
+# iOS (signed IPA for App Store / TestFlight)
+flutter build ipa --release --dart-define-from-file=.env
 
-## API Endpoints
+# iOS (unsigned .app bundle, e.g. for CI or sideloading)
+flutter build ios --release --no-codesign --dart-define-from-file=.env
 
-### Authentication
+# macOS (.app bundle under build/macos/Build/Products/Release/)
+flutter build macos --release --dart-define-from-file=.env
+```
 
-- `POST /api/auth/send-code` - Send verification code
-- `POST /api/auth/verify-code` - Verify code and login
-- `POST /api/auth/logout` - Logout user
+#### Linux & Windows
 
-### Files
+```bash
+# Linux (requires clang, cmake, ninja-build, pkg-config, libgtk-3-dev,
+# liblzma-dev, libsecret-1-dev, libjsoncpp-dev, libmpv-dev, mpv, libepoxy-dev)
+flutter build linux --release --dart-define-from-file=.env
 
-- `GET /api/files/drives` - List user's Telegram chats/drives
-- `GET /api/files/:driveId` - List files in a drive
-- `POST /api/files/upload` - Upload a file
-- `GET /api/files/download/:fileId` - Download a file
+# Windows
+flutter build windows --release --dart-define-from-file=.env
+```
 
-### Folders
+---
 
-- `GET /api/folders` - List user's folders
-- `POST /api/folders` - Create a folder
-- `PUT /api/folders/:id` - Update folder
-- `DELETE /api/folders/:id` - Delete folder
+## CI & Releases (GitHub Actions)
 
-## Troubleshooting
+- **Continuous Integration (`.github/workflows/ci.yml`):** Runs `flutter analyze --no-fatal-infos`, `flutter test`, and a Web release build check on every push and pull request to `main`/`master`.
+- **Multi-Platform Releases (`.github/workflows/release.yml`):** Triggered on pushing a version tag (`v*`, e.g. `v1.0.0`) or manually via `workflow_dispatch`. Validates secrets, runs analyzer + tests, builds release artifacts for **Android** (split APKs, universal APK, AAB), **Web**, **Linux (x64)**, **macOS**, **iOS** (unsigned IPA), and **Windows (x64)**, generates `checksums.sha256.txt`, and publishes a GitHub Release.
+- **Repository Secrets:**
+  - **Required for Releases:** `TELEGRAM_API_ID` & `TELEGRAM_API_HASH` (injected at compile time via `--dart-define`).
+  - **Optional (Android Signing):** `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (falls back to debug signing if omitted).
 
-### Login Issues
+### Native TDLib (`libtdjson`) Setup
 
-**Problem**: Login only works for one specific phone number.
+`TdlibFfi.tryLoad()` searches the following locations automatically:
 
-**Solution**: This usually occurs when using test API credentials instead of production ones. Test API credentials (api_id around 12345) only work with test phone numbers. Get production API credentials from [my.telegram.org](https://my.telegram.org) as described above.
+- **macOS:** `brew install tdlib` provides `/opt/homebrew/opt/tdlib/lib/libtdjson.dylib` (also checks `../Frameworks/libtdjson.dylib` in the app bundle and `/usr/local/...`).
+- **Android:** Place `libtdjson.so` under `android/app/src/main/jniLibs/<abi>/`.
+- **iOS:** Link `tdjson` into the process or bundle `tdjson.framework/tdjson`.
+- **Windows:** Place `tdjson.dll` next to the executable (or on `PATH`).
+- **Linux:** Place `libtdjson.so` in `./lib/` next to the executable or `/usr/local/lib/` / `/usr/lib/`.
 
-**Problem**: "PHONE_CODE_INVALID" error.
+If `libtdjson` cannot be loaded on a native target, `AuthController` transitions to `AuthStep.error` with an error message rather than using a mock runtime (`DemoTelegramGateway` is reserved for tests).
 
-**Solution**: The verification code may have expired (5 minutes) or been entered incorrectly. Request a new code.
+---
 
-**Problem**: "SESSION_PASSWORD_NEEDED" error.
+## Architecture Diagram & Documentation
 
-**Solution**: The account has 2FA enabled. Enter your password when prompted.
+- **Interactive Architecture Diagram:** Open [`docs/architecture.html`](./docs/architecture.html) in any web browser for a multi-tab visual breakdown of system layers, Native vs. Web platform bridges, startup/auth routing, sync & streaming data flows, and SQLite Schema v1.
 
-### File Upload Issues
-
-**Problem**: Files larger than 2GB fail to upload.
-
-**Solution**: Telegram has a 2GB per file limit. Split large files or use compression.
-
-**Problem**: Upload fails with network errors.
-
-**Solution**: Check your internet connection and try again. The app has retry logic built-in.
-
-### General Issues
-
-**Problem**: "Invalid session" errors.
-
-**Solution**: Clear browser cookies and local storage, then log in again.
-
-**Problem**: MongoDB connection errors.
-
-**Solution**: Verify your `MONGODB_URI` is correct and the database is accessible.
-
-## Contributing
-
-1. Fork the repository.
-2. Create a feature branch: `git checkout -b feature-name`
-3. Make your changes and test thoroughly.
-4. Commit: `git commit -m 'Add feature'`
-5. Push: `git push origin feature-name`
-6. Open a Pull Request.
-
-## License
-
-ISC License - see LICENSE file for details.
-
-## Support
-
-If you encounter issues:
-
-- Check the Vercel function logs for backend errors.
-- Ensure all environment variables are set correctly.
-- Verify Telegram API credentials are valid.
-
-For questions, open an issue on GitHub.
+AI coding agents working in this repository should start at [`AGENTS.md`](./AGENTS.md), which links to:
+- [`docs/agent/architecture.md`](./docs/agent/architecture.md) — module boundaries, data flow, and platform adapters
+- [`docs/agent/requirements-spec.md`](./docs/agent/requirements-spec.md) — functional requirements and invariants reconstructed from codebase specs

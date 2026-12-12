@@ -1,0 +1,446 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark release as pre-release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Verify & Prepare Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      build_name: ${{ steps.meta.outputs.build_name }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Telegram API build secrets
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          if [ -z "$TELEGRAM_API_ID" ] || ! [[ "$TELEGRAM_API_ID" =~ ^[0-9]+$ ]] || [ "$TELEGRAM_API_ID" -le 0 ]; then
+            echo "::error::Missing or invalid TELEGRAM_API_ID repository secret."
+            exit 1
+          fi
+          if [ -z "$TELEGRAM_API_HASH" ]; then
+            echo "::error::Missing TELEGRAM_API_HASH repository secret."
+            exit 1
+          fi
+
+      - name: Resolve release metadata
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+
+          RAW_VERSION="${TAG#v}"
+          BUILD_NAME="${RAW_VERSION%%[-+]*}"
+          if ! [[ "$BUILD_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            BUILD_NAME="1.0.0"
+          fi
+
+          IS_PRERELEASE="false"
+          if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
+          echo "build_number=$RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run static analysis
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run unit & widget tests
+        run: flutter test
+
+  build-android:
+    name: Build Android (APK & AAB)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Configure optional Android release keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > android/app/release.keystore
+            printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=release.keystore\n' \
+              "$STORE_PASS" "$KEY_PASS" "$KEY_ALIAS" > android/key.properties
+            echo "Configured release signing keystore."
+          else
+            echo "No Android release keystore secrets provided; falling back to debug signing."
+          fi
+
+      - name: Build Android APKs & App Bundle
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
+          fi
+
+          flutter build apk --release --split-per-abi \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+          flutter build apk --release \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+          flutter build appbundle --release \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+
+          mkdir -p release-assets
+          cp build/app/outputs/flutter-apk/app-release.apk "release-assets/tgramdrive-${TAG}-android-universal.apk"
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release-assets/tgramdrive-${TAG}-android-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "release-assets/tgramdrive-${TAG}-android-armeabi-v7a.apk"
+          cp build/app/outputs/flutter-apk/app-x86_64-release.apk "release-assets/tgramdrive-${TAG}-android-x86_64.apk"
+          cp build/app/outputs/bundle/release/app-release.aab "release-assets/tgramdrive-${TAG}-android.aab"
+
+      - name: Clean up keystore files
+        if: always()
+        run: rm -f android/app/release.keystore android/key.properties
+
+      - name: Upload Android artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-artifacts
+          path: release-assets/
+
+  build-web:
+    name: Build Web
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Web release
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
+          fi
+
+          flutter build web --release \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+
+          mkdir -p release-assets
+          tar -czf "release-assets/tgramdrive-${TAG}-web.tar.gz" -C build/web .
+          (cd build/web && zip -r "../../release-assets/tgramdrive-${TAG}-web.zip" .)
+
+      - name: Upload Web artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-artifacts
+          path: release-assets/
+
+  build-linux:
+    name: Build Linux (x64)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libstdc++-12-dev \
+            libsecret-1-dev libjsoncpp-dev \
+            libmpv-dev mpv libepoxy-dev
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Linux release
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
+          fi
+
+          flutter build linux --release \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+
+          mkdir -p release-assets
+          tar -czf "release-assets/tgramdrive-${TAG}-linux-x64.tar.gz" \
+            -C build/linux/x64/release/bundle .
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: release-assets/
+
+  build-macos:
+    name: Build macOS
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build macOS release
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
+          fi
+
+          flutter build macos --release \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+
+          mkdir -p release-assets
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/macos/Build/Products/Release/tgramdrive.app \
+            "release-assets/tgramdrive-${TAG}-macos.zip"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: release-assets/
+
+  build-ios:
+    name: Build iOS (Unsigned IPA)
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build iOS unsigned release
+        shell: bash
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+        run: |
+          DART_DEFINES=()
+          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
+            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
+          fi
+
+          flutter build ios --release --no-codesign \
+            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+
+          mkdir -p release-assets Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -r "release-assets/tgramdrive-${TAG}-ios-unsigned.ipa" Payload
+          rm -rf Payload
+
+      - name: Upload iOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-artifacts
+          path: release-assets/
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Windows release
+        shell: pwsh
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+        run: |
+          $dartDefines = @()
+          if ($env:TELEGRAM_API_ID -and $env:TELEGRAM_API_HASH) {
+            $dartDefines += "--dart-define=TELEGRAM_API_ID=$($env:TELEGRAM_API_ID)"
+            $dartDefines += "--dart-define=TELEGRAM_API_HASH=$($env:TELEGRAM_API_HASH)"
+          }
+
+          flutter build windows --release `
+            --build-name="$($env:BUILD_NAME)" `
+            --build-number="$($env:BUILD_NUMBER)" `
+            @dartDefines
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Compress-Archive `
+            -Path "build\windows\x64\runner\Release\*" `
+            -DestinationPath "release-assets\tgramdrive-$($env:TAG)-windows-x64.zip" `
+            -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: release-assets/
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - prepare
+      - build-android
+      - build-web
+      - build-linux
+      - build-macos
+      - build-ios
+      - build-windows
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-assets
+        run: sha256sum * > checksums.sha256.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: TGramDrive ${{ needs.prepare.outputs.tag }}
+          prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: release-assets/*

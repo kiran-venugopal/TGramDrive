@@ -1,12 +1,70 @@
-node_modules
-.env
-dist
+# TGramDrive Flutter .gitignore
 .DS_Store
+.env
+.env.*
+!.env.example
 *.session
 session.json
 session.txt
 debug_log.txt
-server/session.txt
-server/debug_log.txt
 debug_files.txt
-.vercel
+
+# Secrets, signing keys & local databases
+key.properties
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+*.mobileprovision
+*.cer
+google-services.json
+GoogleService-Info.plist
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+tdlib_db/
+tdlib_files/
+
+# Dart / Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub-cache/
+.pub/
+build/
+coverage/
+
+# Android
+android/app/debug/
+android/app/profile/
+android/app/release/
+android/.gradle/
+android/local.properties
+android/captures/
+android/gradlew
+android/gradlew.bat
+android/gradle/wrapper/gradle-wrapper.jar
+
+# iOS / macOS
+ios/Flutter/App.framework
+ios/Flutter/Flutter.framework
+ios/Flutter/Flutter.podspec
+ios/Flutter/Generated.xcconfig
+ios/Flutter/ephemeral/
+ios/Pods/
+ios/.symlinks/
+macos/Flutter/ephemeral/
+macos/Pods/
+**/xcuserdata/
+
+# Windows / Linux
+windows/flutter/ephemeral/
+linux/flutter/ephemeral/
+
+# IDE
+.idea/
+*.iml

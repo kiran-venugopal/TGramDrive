@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="TGramDrive — Zero-Backend Cross-Platform Telegram File Manager">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="TGramDrive">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/svg+xml" href="logo.svg"/>
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>TGramDrive</title>
+  <link rel="manifest" href="manifest.json">
+</head>
+<body style="background-color: #181A1F;">
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        for (const reg of regs) {
+          if (reg.active && reg.active.scriptURL && reg.active.scriptURL.includes('flutter_service_worker.js')) {
+            reg.unregister().catch(() => {});
+          }
+        }
+      }).catch(() => {});
+    }
+  </script>
+  <script src="tdlib/tdweb.js?v=1.8.49"></script>
+  <script src="tgram_bridge.js?v=4"></script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

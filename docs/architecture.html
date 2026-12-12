@@ -1,0 +1,1281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TGramDrive — Architecture Explorer</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-alt: #162032;
+      --border: #334155;
+      --border-soft: #263244;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --code: #7dd3fc;
+      --primary: #3b82f6;
+      --primary-text: #ffffff;
+      --primary-tint: rgba(59, 130, 246, 0.14);
+      --secondary: #334155;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --error: #ef4444;
+      --c1: #38bdf8;
+      --c2: #818cf8;
+      --c3: #34d399;
+      --c4: #fbbf24;
+      --c5: #f472b6;
+      --c6: #a78bfa;
+      color-scheme: dark;
+    }
+
+    html[data-theme="light"] {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-alt: #f1f5f9;
+      --border: #cbd5e1;
+      --border-soft: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --code: #0369a1;
+      --primary: #2563eb;
+      --primary-text: #ffffff;
+      --primary-tint: rgba(37, 99, 235, 0.1);
+      --secondary: #e2e8f0;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+      --c1: #0284c7;
+      --c2: #4f46e5;
+      --c3: #059669;
+      --c4: #d97706;
+      --c5: #db2777;
+      --c6: #7c3aed;
+      color-scheme: light;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 20px 18px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .header-card {
+      padding: 18px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .header-title-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 2px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+    }
+
+    .pill-primary {
+      background: var(--primary-tint);
+      color: var(--primary);
+      border-color: var(--primary);
+    }
+
+    .subtitle {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-muted);
+      max-width: 680px;
+    }
+
+    .header-right {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 10px;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(115px, 1fr));
+      gap: 8px;
+    }
+
+    .kpi {
+      background: var(--surface-alt);
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+
+    .kpi-label {
+      color: var(--text-muted);
+    }
+
+    .kpi-value {
+      font-weight: 600;
+      margin-top: 2px;
+      color: var(--text);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      white-space: nowrap;
+      padding-bottom: 2px;
+    }
+
+    .tab-btn,
+    .theme-btn {
+      appearance: none;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+    .tab-btn:hover,
+    .theme-btn:hover {
+      background: var(--surface-alt);
+    }
+
+    .tab-btn.is-active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: var(--primary-text);
+    }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 8fr) minmax(300px, 4fr);
+      gap: 18px;
+      align-items: start;
+    }
+
+    .panel-head {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border-soft);
+      background: var(--surface-alt);
+      border-radius: 12px 12px 0 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .panel-head h2 {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .panel-sub {
+      margin: 2px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .diagram-scroll {
+      padding: 14px;
+      overflow-x: auto;
+    }
+
+    .diagram-scroll svg {
+      width: 100%;
+      min-width: 720px;
+      height: auto;
+      display: block;
+      user-select: none;
+    }
+
+    .svg-node {
+      cursor: pointer;
+      transition: filter 0.14s ease;
+    }
+
+    .svg-node:hover {
+      filter: brightness(1.08);
+    }
+
+    .svg-node.is-selected rect.node-box {
+      stroke-width: 2.6px !important;
+      stroke: var(--primary) !important;
+    }
+
+    .inspector-body {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .inspector-title {
+      margin: 0 0 4px;
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .inspector-summary {
+      margin: 0;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    .section-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .file-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .file-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border-soft);
+      color: var(--code);
+    }
+
+    .resp-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 12.5px;
+    }
+
+    .resp-list li {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+    }
+
+    .resp-bullet {
+      color: var(--primary);
+      font-weight: 700;
+      line-height: 1.4;
+    }
+
+    .contract-box {
+      background: var(--surface-alt);
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+    }
+
+    .contract-title {
+      font-weight: 700;
+      color: var(--primary);
+      margin-bottom: 3px;
+      font-size: 12px;
+    }
+
+    .invariants-card {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .invariants-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .inv-item {
+      background: var(--surface-alt);
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12.5px;
+    }
+
+    .inv-item strong {
+      display: block;
+      margin-bottom: 4px;
+    }
+
+    .inv-item p {
+      margin: 0;
+      color: var(--text-muted);
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: var(--code);
+      font-size: 12px;
+    }
+
+    @media (max-width: 1040px) {
+      .main-grid {
+        grid-template-columns: 1fr;
+      }
+      .header-right {
+        align-items: flex-start;
+        width: 100%;
+      }
+      .kpi-grid {
+        width: 100%;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .invariants-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+
+    <!-- Header -->
+    <header class="card header-card">
+      <div>
+        <div class="header-title-row">
+          <h1>TGramDrive Architecture</h1>
+          <span class="pill pill-primary">Zero-Backend · Local-First</span>
+          <span class="pill">Flutter + TDLib + SQLite</span>
+        </div>
+        <p class="subtitle">
+          Direct MTProto cloud drive targeting iOS, Android, macOS, Windows, Linux &amp; Web. Click any block in the diagrams below to inspect its source modules, responsibilities, and contracts.
+        </p>
+      </div>
+
+      <div class="header-right">
+        <button id="theme-toggle" type="button" class="theme-btn">Switch to Light Theme</button>
+        <div class="kpi-grid">
+          <div class="kpi">
+            <div class="kpi-label">Local Index</div>
+            <div class="kpi-value">SQLite WAL + FTS5</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Cloud Sync</div>
+            <div class="kpi-value">3s / 15s Gzip Snap</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Streaming</div>
+            <div class="kpi-value">HTTP 206 / SW Range</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Cache Cap</div>
+            <div class="kpi-value">500 MB – 50 GB LRU</div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Tabs -->
+    <div class="toolbar">
+      <nav class="tabs" role="tablist" aria-label="Architecture Views">
+        <button type="button" data-tab="overview" class="tab-btn is-active">1. System Layers &amp; Bridges</button>
+        <button type="button" data-tab="auth" class="tab-btn">2. Startup, Auth &amp; Routing</button>
+        <button type="button" data-tab="flows" class="tab-btn">3. Sync, Streaming &amp; Cache Flows</button>
+        <button type="button" data-tab="schema" class="tab-btn">4. SQLite Schema &amp; Isolation</button>
+      </nav>
+    </div>
+
+    <!-- Main Grid -->
+    <div class="main-grid">
+      <section class="card">
+        <div class="panel-head">
+          <div>
+            <h2 id="diagram-title">Layered Architecture &amp; Native/Web Bridges</h2>
+            <p id="diagram-subtitle" class="panel-sub">Conditional imports cleanly split dart:io / FFI / HttpServer from WASM / IndexedDB / Service Worker.</p>
+          </div>
+          <span class="pill">Click any block to inspect</span>
+        </div>
+        <div id="diagram-container" class="diagram-scroll"></div>
+      </section>
+
+      <aside class="card">
+        <div class="panel-head">
+          <h2>Component Inspector</h2>
+          <span id="inspector-badge" class="pill pill-primary">Presentation</span>
+        </div>
+        <div id="inspector-body" class="inspector-body"></div>
+      </aside>
+    </div>
+
+    <!-- Invariants Footer -->
+    <section class="card invariants-card">
+      <div class="toolbar">
+        <div class="section-label" style="margin: 0;">Core Architectural Invariants</div>
+        <span style="font-size: 12px; color: var(--text-muted);">Verified from AGENTS.md &amp; codebase</span>
+      </div>
+      <div class="invariants-grid">
+        <div class="inv-item">
+          <strong>1. Zero Custom Backend &amp; Consent Sync</strong>
+          <p>All persistence stays in local SQLite, OS secure storage, and Telegram MTProto. Cloud sync to <code>Saved Messages</code> never runs until explicit user consent.</p>
+        </div>
+        <div class="inv-item">
+          <strong>2. Non-Blocking Native &amp; Safe Web Bridge</strong>
+          <p>Native <code>td_receive</code> runs in a background Isolate; Web isolates <code>tdweb.js</code> in a Worker behind <code>TGramWebBridge</code> with corrupt-binlog auto-reset.</p>
+        </div>
+        <div class="inv-item">
+          <strong>3. Per-User Isolation &amp; Cache Safety</strong>
+          <p>DBs (<code>userId</code>), keychain entries, and cache directories isolate accounts. LRU eviction never removes <code>is_pinned = 1</code> offline files.</p>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script>
+    const DETAILS = {
+      'ui_layer': {
+        badge: 'Presentation',
+        title: 'UI Screens & Declarative Router',
+        files: ['lib/main.dart', 'lib/app/app.dart', 'lib/ui/screens/login_screen.dart', 'lib/ui/screens/channel_selection_screen.dart', 'lib/ui/screens/workspace_screen.dart', 'lib/ui/screens/preview_screen.dart', 'lib/ui/screens/settings_screen.dart'],
+        summary: 'Responsive Material 3 presentation layer driven declaratively by Riverpod providers without imperative route-stack drift.',
+        points: [
+          'TGramDriveApp eagerly watches shareHandlerProvider and appLinkHandlerProvider.',
+          'WorkspaceScreen virtualizes large file lists and grids via CustomScrollView + SliverGrid.builder / SliverList.separated.',
+          'PreviewScreen requests medium-clarity image/PDF/text previews first and shows download/upload progress via ActiveTransferBar.',
+          'LoginScreen includes locale/timezone-auto-detected searchable country dial codes + QR login.'
+        ],
+        contracts: 'Routes strictly by priority: BiometricLock -> Login -> Init Spinner -> ChannelSelection -> Workspace.'
+      },
+      'riverpod_layer': {
+        badge: 'State (Riverpod)',
+        title: 'Controllers & Reactive State',
+        files: ['lib/app/router/app_providers.dart', 'lib/data/models/auth_state.dart', 'lib/data/models/transfer_task.dart', 'lib/core/config/telegram_config.dart'],
+        summary: 'Three primary StateNotifier controllers coordinate settings, Telegram MTProto auth, and active per-user workspace lifecycle.',
+        points: [
+          'SettingsController (settingsProvider): theme preset (system | darkSlate | amoled), biometric lock, LRU cache cap (500–51200 MB, default 2048 MB), Wi-Fi-only uploads, parallel worker toggle.',
+          'AuthController (authProvider): drives AuthStep transitions via TelegramGateway and exposes retryConnection() / logOut() / resetLocalSession().',
+          'WorkspaceController (workspaceProvider): attaches/detaches LocalDatabase, SavedMessagesSync, ChannelIndexer, StreamServerAdapter, and AppCacheManager per userId, plus download/upload TransferTask queue.'
+        ],
+        contracts: 'API credentials read from build-time --dart-define (TELEGRAM_API_ID, TELEGRAM_API_HASH); never hardcoded.'
+      },
+      'sync_indexer': {
+        badge: 'Sync & Indexing',
+        title: 'SavedMessagesSync & ChannelIndexer',
+        files: ['lib/data/sync/saved_messages_sync.dart', 'lib/data/sync/channel_indexer.dart', 'lib/core/utils/flood_wait.dart'],
+        summary: 'Maintains multi-device metadata continuity via Saved Messages and discovers files across mounted Telegram channels/groups.',
+        points: [
+          'SavedMessagesSync exports SQLite metadata into gzipped tgramdrive_index.v1.db.gz (3s debounce / 15s max wait) and pushes via editMessageMedia.',
+          'Resilient to deleted cloud index: preserves local SQLite and transitions to SyncMode.missingRemoteIndex with restoreToSavedMessages().',
+          'ChannelIndexer scans recent raw history (10 pages) plus 4 filtered shared-media passes (50 pages x 100 msgs), pausing cleanly on FloodWaitException.'
+        ],
+        contracts: 'Never uploads cloud index until user explicitly clicks "Allow & Enable Cloud Sync".'
+      },
+      'streaming_cache': {
+        badge: 'Streaming & Cache',
+        title: 'StreamServer, Preview Selector & LRU Cache',
+        files: ['lib/data/streaming/range_stream_server.dart', 'lib/data/streaming/stream_server_web.dart', 'lib/data/streaming/cache_manager_api.dart', 'lib/data/tdlib/tdlib_media_selector.dart'],
+        summary: 'Streams large media byte-by-byte without downloading full files upfront, while bounding preview cache size and protecting pinned items.',
+        points: [
+          'selectTdlibMediaPreview picks TdlibMediaVariant.thumbnail for grid tiles and medium-res TdlibMediaVariant.preview (~600–1280px) for fast PreviewScreen display.',
+          'RangeStreamServer (native) & WebStreamServerAdapter + stream_sw.js (Web) answer HTTP Range requests for video/audio seeking.',
+          'AppCacheManager manages pinned offline files separately from LRU preview entries.'
+        ],
+        contracts: 'LRU eviction and clearUnpinnedCache() must never delete entries with is_pinned = 1.'
+      },
+      'local_db': {
+        badge: 'Persistence',
+        title: 'LocalDatabase (SQLite + FTS5)',
+        files: ['lib/data/db/schema.dart', 'lib/data/db/local_database.dart', 'lib/data/db/db_opener_native.dart', 'lib/data/db/db_opener_web.dart'],
+        summary: 'Local-first relational index storing virtual folders, mounted sources, Telegram message links, tags, and local cache bookkeeping.',
+        points: [
+          'UUIDv7 IDs (Formatters.newUuidV7()) avoid collisions across offline devices.',
+          'Full-text search via fs_nodes_fts (FTS5 with tokenize=\'unicode61\') across file names, notes, and tags.',
+          'Snapshot merge uses Last-Write-Wins timestamps and preserves colliding folder names using " (Conflict Copy)".'
+        ],
+        contracts: 'Database path/name is isolated per Telegram userId across both native disk and browser IndexedDB.'
+      },
+      'sharing_security': {
+        badge: 'Sharing & Security',
+        title: 'Deep Links, OS Share & SecureStore',
+        files: ['lib/data/sharing/app_link_handler.dart', 'lib/data/sharing/share_handler.dart', 'lib/core/security/secure_store.dart', 'lib/core/security/biometric_service.dart'],
+        summary: 'Handles inbound OS share intents, custom deep links, biometric gating, and encrypted account/settings persistence.',
+        points: [
+          'AppLinkHandler parses tgramdrive:// and https://tgramdrive.app/ (openRoot, openFolder, openFile, openSection, search, upload).',
+          'ShareHandler drains cold-start and warm Android ACTION_SEND / ACTION_SEND_MULTIPLE shares via method channel com.tgramdrive/share.',
+          'SecureStore namespaces secrets with tgramdrive.account.<userId>.* (MemorySecretStore used in headless tests).'
+        ],
+        contracts: 'Per-account secrets never leak across signed-in Telegram accounts.'
+      },
+      'native_bridge': {
+        badge: 'Native Bridge',
+        title: 'Native Platforms (iOS, Android, Desktop)',
+        files: ['lib/core/platform/platform_bridge_native.dart', 'lib/data/tdlib/tdlib_ffi.dart', 'lib/data/tdlib/tdlib_telegram_gateway.dart', 'lib/data/streaming/cache_manager_native.dart'],
+        summary: 'Compiled behind dart:io / dart:ffi conditional imports so Web builds remain cleanly tree-shaken.',
+        points: [
+          'TdlibFfi loads libtdjson (dylib / dll / so) and spawns background Isolate _tdlibReceiveLoop running td_receive.',
+          'Native SQLite opens <appSupportDir>/accounts/<userId>/tgramdrive_local.db with WAL mode and busy_timeout = 5000.',
+          'RangeStreamServer binds 127.0.0.1:<ephemeralPort> serving HTTP 206 Partial Content in 512 KB readFileChunk slices.'
+        ],
+        contracts: 'Never run td_receive synchronously on Flutter UI isolate.'
+      },
+      'web_bridge': {
+        badge: 'Web Bridge',
+        title: 'Web Platform (WASM + Service Worker + IDB)',
+        files: ['lib/core/platform/platform_bridge_web.dart', 'lib/data/tdlib/tdweb_telegram_gateway.dart', 'web/tgram_bridge.js', 'web/stream_sw.js', 'lib/data/streaming/cache_manager_web.dart'],
+        summary: 'Runs entirely inside the browser using WebAssembly, Web Workers, IndexedDB, and a range-streaming Service Worker.',
+        points: [
+          'TdwebTelegramGateway communicates over dart:js_interop with window.TGramWebBridge wrapping tdweb.js in a dedicated Worker.',
+          'tgram_bridge.js intercepts worker crashes / binlog CRC errors, resets IndexedDB TDLib state on fatal error, and disposes cleanly on beforeunload.',
+          'sqlite3.wasm mounts IndexedDbFileSystem (tgramdrive_db_<userId>); WebAppCacheManager stores blobs in IndexedDB tgramdrive_web_cache.',
+          'stream_sw.js intercepts /tgram_stream/<nodeId> requests and pulls capped 1 MB windows via 4096-byte aligned readFile chunks.'
+        ],
+        contracts: 'Must keep Dart 3 dart:js_interop compatible and avoid importing dart:io or dart:ffi.'
+      },
+      'telegram_cloud': {
+        badge: 'External Boundary',
+        title: 'Telegram MTProto Network & Storage',
+        files: ['lib/data/tdlib/telegram_gateway.dart'],
+        summary: 'Direct encrypted client-to-Telegram MTProto transport — no proxy, relay, or custom app backend exists.',
+        points: [
+          'Saved Messages holds the compressed SQLite sync index snapshot (tgramdrive_index.v1.db.gz) when cloud sync is permitted.',
+          'Private/public channels & groups act as logical storage buckets, with 2000 MiB standard or 4000 MiB Premium per-file limit.',
+          'Media thumbnails, preview variants, and random-access byte chunks are fetched directly via TDLib file APIs.'
+        ],
+        contracts: 'Respects FloodWaitException delays and Telegram message limits.'
+      },
+      'auth_entry': {
+        badge: 'Startup',
+        title: 'App Boot & Eager Watchers',
+        files: ['lib/main.dart', 'lib/app/app.dart'],
+        summary: 'Bootstraps Flutter bindings, optional media_kit player, and top-level Riverpod scope.',
+        points: [
+          'MediaKit.ensureInitialized() wrapped in try/catch for headless test compatibility.',
+          'ProviderScope mounts TGramDriveApp, immediately activating shareHandlerProvider and appLinkHandlerProvider.'
+        ],
+        contracts: 'Deep links and OS share payloads queued during cold start are preserved until Workspace is ready.'
+      },
+      'route_biometric': {
+        badge: 'Route Gate 1',
+        title: 'Biometric Lock Gate',
+        files: ['lib/app/app.dart', 'lib/core/security/biometric_service.dart', 'lib/ui/screens/biometric_lock_screen.dart'],
+        summary: 'First routing condition checks whether biometric/device-passcode unlock is enabled and still locked.',
+        points: [
+          'Automatically bypassed on Web builds where local_auth is unavailable.',
+          'SettingsController tracks biometricLockEnabled and transient isLocked state.'
+        ],
+        contracts: 'Blocks visibility of Workspace and Login details until OS local_auth succeeds.'
+      },
+      'route_login': {
+        badge: 'Route Gate 2',
+        title: 'Auth State Machine & Recovery',
+        files: ['lib/ui/screens/login_screen.dart', 'lib/data/tdlib/tdlib_telegram_gateway.dart', 'lib/data/tdlib/tdweb_telegram_gateway.dart', 'web/tgram_bridge.js'],
+        summary: 'Drives Telegram TDLib authorization states without blocking the UI.',
+        points: [
+          'Supports phone number (+ searchable country picker with auto-detected country), 2FA password, and QR code link login.',
+          'On Web refresh/multi-tab lock or binlog CRC / WASM memory fault, updateFatalError + Retry Connection resets /tgramdrive_tdlib cleanly without leaving an infinite spinner.',
+          'Once authorizationStateReady arrives, AuthController fetches TelegramUser (userId, isPremium) and attaches WorkspaceController.'
+        ],
+        contracts: 'Session keys stay encrypted inside native/TDLib storage; API ID/Hash supplied only via --dart-define.'
+      },
+      'route_onboard': {
+        badge: 'Route Gate 3–4',
+        title: 'Session Hydration & Channel Onboarding',
+        files: ['lib/app/router/app_providers.dart', 'lib/ui/screens/channel_selection_screen.dart', 'lib/data/sync/saved_messages_sync.dart'],
+        summary: 'Opens user-scoped SQLite DB and probes Saved Messages once on fresh device before entering Drive Workspace.',
+        points: [
+          'While !workspace.initialized, shows centered initialization spinner.',
+          'SavedMessagesSync.initializeAndVerify() checks for existing cloud snapshot if onboarding was not completed.',
+          'If !workspace.onboardingCompleted, displays ChannelSelectionScreen to mount initial Saved Messages / channels and request optional Cloud Sync consent.'
+        ],
+        contracts: 'Local-only mode completes onboarding cleanly even if Cloud Sync is declined.'
+      },
+      'route_workspace': {
+        badge: 'Route Gate 5',
+        title: 'Active Drive Workspace',
+        files: ['lib/ui/screens/workspace_screen.dart', 'lib/ui/screens/preview_screen.dart'],
+        summary: 'Full virtual filesystem view backed by local SQLite, FTS5 search, background indexer, streaming server, and transfer tracker.',
+        points: [
+          'Switches smoothly across Drive root, Starred, Recent, Offline Pinned, Trash, Tags, and Mounted Channels.',
+          'Pushes pending OS share uploads and deep-link navigation once attached.'
+        ],
+        contracts: 'UI renders instantaneously from local SQLite before remote Telegram sync finishes.'
+      },
+      'flow_sync': {
+        badge: 'Sync Flow',
+        title: 'Permission-Gated Saved Messages Sync',
+        files: ['lib/data/sync/saved_messages_sync.dart', 'lib/data/db/local_database.dart'],
+        summary: 'Turns Telegram Saved Messages into a zero-server metadata backup & cross-device sync channel.',
+        points: [
+          'Every local DB mutation increments revision and schedules a 3s debounce (maxWait: 15s) ONLY when cloud_sync_enabled is true.',
+          'Exports SQLite index tables to gzip bytes (tgramdrive_index.v1.db.gz) and updates the pinned/saved message via editMessageMedia.',
+          'If user deletes the index message on Telegram, transitions to SyncMode.missingRemoteIndex without touching local SQLite data.'
+        ],
+        contracts: 'Consent gate enforced in SavedMessagesSync and WorkspaceController.'
+      },
+      'flow_indexer': {
+        badge: 'Indexer Flow',
+        title: 'Rate-Limit-Safe Channel Indexing',
+        files: ['lib/data/sync/channel_indexer.dart', 'lib/data/tdlib/telegram_gateway.dart'],
+        summary: 'Backfills file metadata from mounted channels into fs_nodes and backing_messages without flooding Telegram.',
+        points: [
+          'Pass 1: Raw chat history (up to 10 pages) catches brand-new uncached posts.',
+          'Pass 2–5: Telegram server-side filters (Document, PhotoAndVideo, Audio, Animation) pull 100 media items/page up to 50 pages, skipping text chatter.',
+          'Catches FloodWaitException and surfaces wait seconds in IndexerProgress before resuming.'
+        ],
+        contracts: 'Cancels cleanly if source selection changes or account logs out.'
+      },
+      'flow_preview': {
+        badge: 'Fast Preview Flow',
+        title: 'Medium-Clarity Previews & Active Transfers',
+        files: ['lib/data/tdlib/tdlib_media_selector.dart', 'lib/ui/screens/preview_screen.dart', 'lib/ui/widgets/upload_drop_panel.dart'],
+        summary: 'Eliminates multi-second waits on multi-MB raw uploads by preferring TDLib medium previews and partial ranges.',
+        points: [
+          'Grid thumbnails use TdlibMediaVariant.thumbnail; PreviewScreen images use TdlibMediaVariant.preview via downloadPreviewBytes().',
+          'Downloads emit live DownloadProgress updates mapped into WorkspaceController TransferTask rows inside ActiveTransferBar.',
+          'First checks AppCacheManager.getCachedBytesIfPresent() so re-opened previews render instantaneously.'
+        ],
+        contracts: 'Full-resolution raw file bytes are only fetched on explicit Download/Save or raw stream.'
+      },
+      'flow_streaming': {
+        badge: 'Range Streaming Flow',
+        title: 'Dual Native HTTP 206 & Web Service Worker Streaming',
+        files: ['lib/data/streaming/range_stream_server.dart', 'lib/data/streaming/stream_server_web.dart', 'web/stream_sw.js', 'lib/data/streaming/cache_manager.dart'],
+        summary: 'Supports scrubbing video, audio, and large documents over HTTP Range headers across both native players and browsers.',
+        points: [
+          'Native: media_kit / video player requests http://127.0.0.1:<port>/stream/<nodeId>?token=...; RangeStreamServer answers 206 Partial Content using 512 KB readFileChunk reads.',
+          'Web: video/audio tags request /tgram_stream/<nodeId>; stream_sw.js bridges range requests over MessageChannel to Dart WebStreamServerAdapter (capped 1 MB window, 4096-aligned TDLib reads).',
+          'Pinned offline files bypass remote TDLib reads completely via local path / IndexedDB blob lookup.'
+        ],
+        contracts: 'LRU cache trims oldest unpinned entries only; is_pinned = 1 is never evicted.'
+      },
+      'db_mounted': {
+        badge: 'SQLite Table',
+        title: 'mounted_sources & sync_meta',
+        files: ['lib/data/db/schema.dart'],
+        summary: 'Tracks active Telegram channels/chats mounted into Drive and sync checkpoints.',
+        points: [
+          'sync_meta (key, value): stores revision, cloud_sync_enabled, saved_msg_index_id, onboarding_completed.',
+          'mounted_sources (chat_id PK, title, source_type, can_post, can_delete, last_indexed_msg_id, is_active).'
+        ],
+        contracts: 'Backed up in Saved Messages gzip snapshot.'
+      },
+      'db_nodes': {
+        badge: 'SQLite Core',
+        title: 'fs_nodes & backing_messages',
+        files: ['lib/data/db/schema.dart'],
+        summary: 'Hierarchical virtual filesystem overlaid on top of flat Telegram channel/chat messages.',
+        points: [
+          'fs_nodes: UUIDv7 id PK, parent_id (self-FK CASCADE), source_chat_id, name, is_folder, mime_type, size_bytes, sha256, is_starred, is_offline_pinned, is_trashed, is_missing_on_telegram, note.',
+          'Indexes: idx_fs_nodes_parent (parent_id, is_trashed, is_folder, name), idx_fs_nodes_source, idx_fs_nodes_updated.',
+          'backing_messages: 1:1 mapping from node_id to (chat_id, message_id, telegram_file_id).'
+        ],
+        contracts: 'Folders exist purely in SQLite/snapshot metadata; Telegram only stores file messages.'
+      },
+      'db_tags_fts': {
+        badge: 'Search & Tags',
+        title: 'tags, node_tags & fs_nodes_fts (FTS5)',
+        files: ['lib/data/db/schema.dart'],
+        summary: 'Enables instant client-side tagging and sub-millisecond full-text search without network calls.',
+        points: [
+          'tags (id, name UNIQUE, color_hex) joined through node_tags (node_id, tag_id).',
+          'fs_nodes_fts: VIRTUAL TABLE USING fts5(node_id UNINDEXED, name, note, tags_text, tokenize=\'unicode61\').'
+        ],
+        contracts: 'FTS index stays synchronized during CRUD and snapshot merge.'
+      },
+      'db_cache_isolation': {
+        badge: 'Local-Only & Isolation',
+        title: 'local_cache_entries & Per-Account Storage',
+        files: ['lib/data/db/schema.dart', 'lib/data/db/db_opener_native.dart', 'lib/data/db/db_opener_web.dart', 'lib/core/security/secure_store.dart'],
+        summary: 'Local-only cache metadata excluded from cloud snapshots, plus strict userId partitioning.',
+        points: [
+          'local_cache_entries (node_id PK, local_path, size_bytes, last_accessed_at, is_pinned): omitted from Saved Messages cloud sync.',
+          'Native DB: <appSupportDir>/accounts/<userId>/tgramdrive_local.db.',
+          'Web DB: IndexedDB VFS tgramdrive_db_<userId> via sqlite3.wasm; Web cache: tgramdrive_web_cache; SecureStore prefix: tgramdrive.account.<userId>.*.'
+        ],
+        contracts: 'Switching Telegram accounts isolates every database, cache directory, and credential key.'
+      }
+    };
+
+    const SVGS = {
+      overview: `
+        <svg viewBox="0 0 920 630" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+            </marker>
+            <marker id="arrow-primary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+            </marker>
+          </defs>
+
+          <text x="20" y="24" font-size="12" font-weight="600" fill="var(--text-muted)">PRESENTATION LAYER (lib/ui/ &amp; lib/app/)</text>
+          <text x="20" y="138" font-size="12" font-weight="600" fill="var(--text-muted)">STATE MANAGEMENT (Riverpod Providers)</text>
+          <text x="20" y="252" font-size="12" font-weight="600" fill="var(--text-muted)">DOMAIN &amp; DATA ENGINES (lib/data/ &amp; lib/core/)</text>
+          <text x="20" y="394" font-size="12" font-weight="600" fill="var(--text-muted)">PLATFORM BRIDGES (Conditional Imports: dart.library.js_interop)</text>
+          <text x="20" y="544" font-size="12" font-weight="600" fill="var(--text-muted)">EXTERNAL TRANSPORT &amp; OS / BROWSER PERSISTENCE</text>
+
+          <g class="svg-node" data-id="ui_layer">
+            <rect class="node-box" x="20" y="34" width="880" height="74" rx="10" fill="var(--surface-alt)" stroke="var(--c1)" stroke-width="1.6"/>
+            <text x="38" y="60" font-size="14" font-weight="700" fill="var(--text)">TGramDriveApp — Declarative Flutter UI</text>
+            <text x="38" y="81" font-size="12" fill="var(--text-muted)">BiometricLockScreen  ·  LoginScreen (Country Picker + QR)  ·  ChannelSelectionScreen  ·  WorkspaceScreen (Virtual Slivers)  ·  PreviewScreen  ·  SettingsScreen</text>
+          </g>
+
+          <line x1="460" y1="108" x2="460" y2="146" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arrow-primary)"/>
+
+          <g class="svg-node" data-id="riverpod_layer">
+            <rect class="node-box" x="20" y="148" width="880" height="74" rx="10" fill="var(--surface-alt)" stroke="var(--c2)" stroke-width="1.6"/>
+            <text x="38" y="174" font-size="14" font-weight="700" fill="var(--text)">Riverpod State Controllers (app_providers.dart)</text>
+            <text x="38" y="195" font-size="12" fill="var(--text-muted)">settingsProvider (Theme, Cache Cap, Biometric)   |   authProvider (AuthController + AuthStep)   |   workspaceProvider (WorkspaceController + TransferTasks)</text>
+          </g>
+
+          <line x1="130" y1="222" x2="130" y2="262" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="350" y1="222" x2="350" y2="262" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="570" y1="222" x2="570" y2="262" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="790" y1="222" x2="790" y2="262" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <g class="svg-node" data-id="sync_indexer">
+            <rect class="node-box" x="20" y="264" width="210" height="96" rx="10" fill="var(--surface-alt)" stroke="var(--c3)" stroke-width="1.6"/>
+            <text x="34" y="290" font-size="13" font-weight="700" fill="var(--text)">Sync &amp; Indexing</text>
+            <text x="34" y="311" font-size="12" fill="var(--text-muted)">SavedMessagesSync</text>
+            <text x="34" y="329" font-size="12" fill="var(--text-muted)">ChannelIndexer (100/pg)</text>
+            <text x="34" y="347" font-size="12" fill="var(--text-muted)">FloodWait backoff</text>
+          </g>
+
+          <g class="svg-node" data-id="streaming_cache">
+            <rect class="node-box" x="243" y="264" width="210" height="96" rx="10" fill="var(--surface-alt)" stroke="var(--c4)" stroke-width="1.6"/>
+            <text x="257" y="290" font-size="13" font-weight="700" fill="var(--text)">Streaming &amp; Cache</text>
+            <text x="257" y="311" font-size="12" fill="var(--text-muted)">StreamServerAdapter</text>
+            <text x="257" y="329" font-size="12" fill="var(--text-muted)">AppCacheManager (LRU)</text>
+            <text x="257" y="347" font-size="12" fill="var(--text-muted)">selectTdlibMediaPreview</text>
+          </g>
+
+          <g class="svg-node" data-id="local_db">
+            <rect class="node-box" x="466" y="264" width="210" height="96" rx="10" fill="var(--surface-alt)" stroke="var(--c5)" stroke-width="1.6"/>
+            <text x="480" y="290" font-size="13" font-weight="700" fill="var(--text)">LocalDatabase</text>
+            <text x="480" y="311" font-size="12" fill="var(--text-muted)">SQLite Schema v1 + FTS5</text>
+            <text x="480" y="329" font-size="12" fill="var(--text-muted)">UUIDv7 + Snapshot Gzip</text>
+            <text x="480" y="347" font-size="12" fill="var(--text-muted)">Conflict-Copy LWW Merge</text>
+          </g>
+
+          <g class="svg-node" data-id="sharing_security">
+            <rect class="node-box" x="689" y="264" width="211" height="96" rx="10" fill="var(--surface-alt)" stroke="var(--c6)" stroke-width="1.6"/>
+            <text x="703" y="290" font-size="13" font-weight="700" fill="var(--text)">Sharing &amp; Security</text>
+            <text x="703" y="311" font-size="12" fill="var(--text-muted)">AppLinkHandler + Share</text>
+            <text x="703" y="329" font-size="12" fill="var(--text-muted)">SecureStore (per userId)</text>
+            <text x="703" y="347" font-size="12" fill="var(--text-muted)">BiometricService</text>
+          </g>
+
+          <line x1="230" y1="360" x2="230" y2="404" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+          <line x1="680" y1="360" x2="680" y2="404" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <g class="svg-node" data-id="native_bridge">
+            <rect class="node-box" x="20" y="406" width="430" height="106" rx="10" fill="var(--surface-alt)" stroke="var(--success)" stroke-width="1.6"/>
+            <text x="38" y="432" font-size="14" font-weight="700" fill="var(--text)">Native Bridge (iOS · Android · macOS · Win · Linux)</text>
+            <text x="38" y="454" font-size="12" fill="var(--text-muted)">• TdlibTelegramGateway: TdlibFfi (libtdjson) + Isolate _tdlibReceiveLoop</text>
+            <text x="38" y="473" font-size="12" fill="var(--text-muted)">• sqlite3 FFI (WAL) at accounts/&lt;userId&gt;/tgramdrive_local.db</text>
+            <text x="38" y="492" font-size="12" fill="var(--text-muted)">• RangeStreamServer (127.0.0.1 HTTP 206) + Disk CacheManager</text>
+          </g>
+
+          <g class="svg-node" data-id="web_bridge">
+            <rect class="node-box" x="470" y="406" width="430" height="106" rx="10" fill="var(--surface-alt)" stroke="var(--warning)" stroke-width="1.6"/>
+            <text x="488" y="432" font-size="14" font-weight="700" fill="var(--text)">Web Bridge (Browser PWA / WASM)</text>
+            <text x="488" y="454" font-size="12" fill="var(--text-muted)">• TdwebTelegramGateway -&gt; tgram_bridge.js -&gt; tdweb.js WASM Worker</text>
+            <text x="488" y="473" font-size="12" fill="var(--text-muted)">• sqlite3.wasm + IndexedDbFileSystem (tgramdrive_db_&lt;userId&gt;)</text>
+            <text x="488" y="492" font-size="12" fill="var(--text-muted)">• stream_sw.js (/tgram_stream) + WebAppCacheManager (IndexedDB)</text>
+          </g>
+
+          <line x1="235" y1="512" x2="360" y2="554" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arrow-primary)"/>
+          <line x1="685" y1="512" x2="560" y2="554" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arrow-primary)"/>
+
+          <g class="svg-node" data-id="telegram_cloud">
+            <rect class="node-box" x="110" y="556" width="700" height="60" rx="10" fill="var(--surface-alt)" stroke="var(--primary)" stroke-width="1.8"/>
+            <text x="460" y="581" text-anchor="middle" font-size="14" font-weight="700" fill="var(--text)">Telegram MTProto Network (Zero Custom App Server)</text>
+            <text x="460" y="601" text-anchor="middle" font-size="12" fill="var(--text-muted)">Saved Messages (tgramdrive_index.v1.db.gz)  ·  Mounted Channels &amp; Groups (2 GB / 4 GB Premium)</text>
+          </g>
+        </svg>
+      `,
+
+      auth: `
+        <svg viewBox="0 0 920 580" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrow2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+            </marker>
+            <marker id="arrow2-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+            </marker>
+          </defs>
+
+          <text x="20" y="26" font-size="12" font-weight="600" fill="var(--text-muted)">STARTUP &amp; 5-STAGE DECLARATIVE ROUTER (lib/main.dart -&gt; lib/app/app.dart)</text>
+
+          <g class="svg-node" data-id="auth_entry">
+            <rect class="node-box" x="20" y="42" width="210" height="86" rx="10" fill="var(--surface-alt)" stroke="var(--c1)" stroke-width="1.6"/>
+            <text x="36" y="68" font-size="13" font-weight="700" fill="var(--text)">1. App Boot</text>
+            <text x="36" y="88" font-size="12" fill="var(--text-muted)">MediaKit.ensureInitialized()</text>
+            <text x="36" y="106" font-size="12" fill="var(--text-muted)">Watch Share &amp; AppLink</text>
+          </g>
+
+          <line x1="230" y1="85" x2="270" y2="85" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arrow2-p)"/>
+
+          <g class="svg-node" data-id="route_biometric">
+            <rect class="node-box" x="272" y="42" width="215" height="86" rx="10" fill="var(--surface-alt)" stroke="var(--c6)" stroke-width="1.6"/>
+            <text x="288" y="68" font-size="13" font-weight="700" fill="var(--text)">2. Biometric Lock Gate</text>
+            <text x="288" y="88" font-size="12" fill="var(--text-muted)">biometricLockEnabled</text>
+            <text x="288" y="106" font-size="12" fill="var(--text-muted)">&amp;&amp; isLocked -&gt; LockScreen</text>
+          </g>
+
+          <line x1="487" y1="85" x2="527" y2="85" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arrow2-p)"/>
+
+          <g class="svg-node" data-id="route_login">
+            <rect class="node-box" x="529" y="42" width="371" height="86" rx="10" fill="var(--surface-alt)" stroke="var(--c2)" stroke-width="1.6"/>
+            <text x="545" y="68" font-size="13" font-weight="700" fill="var(--text)">3. LoginScreen (auth.step != AuthStep.ready)</text>
+            <text x="545" y="88" font-size="12" fill="var(--text-muted)">Phone + Country Picker  |  OTP Code  |  2FA  |  QR</text>
+            <text x="545" y="106" font-size="12" fill="var(--text-muted)">API ID / Hash injected via --dart-define</text>
+          </g>
+
+          <g class="svg-node" data-id="route_login">
+            <rect class="node-box" x="20" y="168" width="880" height="170" rx="10" fill="var(--surface-alt)" stroke="var(--border)" stroke-width="1.4"/>
+            <text x="38" y="194" font-size="13" font-weight="700" fill="var(--text)">TelegramGateway Authorization &amp; Web Fault Recovery</text>
+
+            <rect x="38" y="212" width="150" height="54" rx="8" fill="var(--surface)" stroke="var(--c2)" stroke-width="1.3"/>
+            <text x="113" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">WaitTdlibParams</text>
+            <text x="113" y="254" text-anchor="middle" font-size="12" fill="var(--text-muted)">api_id + api_hash</text>
+
+            <line x1="188" y1="239" x2="220" y2="239" stroke="var(--text-muted)" stroke-width="1.4" marker-end="url(#arrow2)"/>
+
+            <rect x="222" y="212" width="170" height="54" rx="8" fill="var(--surface)" stroke="var(--c2)" stroke-width="1.3"/>
+            <text x="307" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Phone / QR / Code</text>
+            <text x="307" y="254" text-anchor="middle" font-size="12" fill="var(--text-muted)">AuthStep state machine</text>
+
+            <line x1="392" y1="239" x2="424" y2="239" stroke="var(--text-muted)" stroke-width="1.4" marker-end="url(#arrow2)"/>
+
+            <rect x="426" y="212" width="155" height="54" rx="8" fill="var(--surface)" stroke="var(--c2)" stroke-width="1.3"/>
+            <text x="503" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">2FA Password</text>
+            <text x="503" y="254" text-anchor="middle" font-size="12" fill="var(--text-muted)">optional hint check</text>
+
+            <line x1="581" y1="239" x2="613" y2="239" stroke="var(--text-muted)" stroke-width="1.4" marker-end="url(#arrow2)"/>
+
+            <rect x="615" y="212" width="145" height="54" rx="8" fill="var(--surface)" stroke="var(--success)" stroke-width="1.5"/>
+            <text x="687" y="236" text-anchor="middle" font-size="12" font-weight="700" fill="var(--text)">AuthStep.ready</text>
+            <text x="687" y="254" text-anchor="middle" font-size="12" fill="var(--text-muted)">getMe() -&gt; userId</text>
+
+            <rect x="774" y="212" width="110" height="108" rx="8" fill="var(--surface)" stroke="var(--error)" stroke-width="1.4"/>
+            <text x="829" y="236" text-anchor="middle" font-size="12" font-weight="700" fill="var(--error)">Web Faults</text>
+            <text x="829" y="256" text-anchor="middle" font-size="12" fill="var(--text-muted)">CRC / WASM</text>
+            <text x="829" y="274" text-anchor="middle" font-size="12" fill="var(--text-muted)">Auto-reset IDB</text>
+            <text x="829" y="294" text-anchor="middle" font-size="12" fill="var(--text-muted)">+ Retry Btn</text>
+
+            <text x="38" y="314" font-size="12" fill="var(--text-muted)">Native runs td_receive on background Isolate; Web disposes tdweb Worker on pagehide/beforeunload to avoid IndexedDB binlog corruption.</text>
+          </g>
+
+          <line x1="714" y1="128" x2="714" y2="166" stroke="var(--primary)" stroke-width="1.6" marker-end="url(#arrow2-p)"/>
+          <line x1="460" y1="338" x2="460" y2="378" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arrow2-p)"/>
+
+          <g class="svg-node" data-id="route_onboard">
+            <rect class="node-box" x="20" y="380" width="275" height="96" rx="10" fill="var(--surface-alt)" stroke="var(--c3)" stroke-width="1.6"/>
+            <text x="36" y="406" font-size="13" font-weight="700" fill="var(--text)">4. Attach User Session</text>
+            <text x="36" y="427" font-size="12" fill="var(--text-muted)">Open SQLite DB for userId</text>
+            <text x="36" y="445" font-size="12" fill="var(--text-muted)">Probe Saved Messages once</text>
+            <text x="36" y="463" font-size="12" fill="var(--text-muted)">!initialized -&gt; Loading spinner</text>
+          </g>
+
+          <line x1="295" y1="428" x2="335" y2="428" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arrow2-p)"/>
+
+          <g class="svg-node" data-id="route_onboard">
+            <rect class="node-box" x="337" y="380" width="270" height="96" rx="10" fill="var(--surface-alt)" stroke="var(--c4)" stroke-width="1.6"/>
+            <text x="353" y="406" font-size="13" font-weight="700" fill="var(--text)">5a. ChannelSelectionScreen</text>
+            <text x="353" y="427" font-size="12" fill="var(--text-muted)">Shown when !onboardingCompleted</text>
+            <text x="353" y="445" font-size="12" fill="var(--text-muted)">Mount Saved Msg + Channels</text>
+            <text x="353" y="463" font-size="12" fill="var(--text-muted)">Consent gate for Cloud Sync</text>
+          </g>
+
+          <line x1="607" y1="428" x2="647" y2="428" stroke="var(--primary)" stroke-width="1.8" marker-end="url(#arrow2-p)"/>
+
+          <g class="svg-node" data-id="route_workspace">
+            <rect class="node-box" x="649" y="380" width="251" height="96" rx="10" fill="var(--surface-alt)" stroke="var(--success)" stroke-width="1.8"/>
+            <text x="665" y="406" font-size="13" font-weight="700" fill="var(--text)">5b. WorkspaceScreen</text>
+            <text x="665" y="427" font-size="12" fill="var(--text-muted)">Start StreamServer + Cache</text>
+            <text x="665" y="445" font-size="12" fill="var(--text-muted)">Run ChannelIndexer pass</text>
+            <text x="665" y="463" font-size="12" fill="var(--text-muted)">Flush queued Shares / Links</text>
+          </g>
+
+          <text x="20" y="516" font-size="12" fill="var(--text-muted)">Session Cleanup: logOut() / session close detaches WorkspaceController, closes SQLite, stops RangeStreamServer, and keeps local accounts isolated.</text>
+        </svg>
+      `,
+
+      flows: `
+        <svg viewBox="0 0 920 620" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrow3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+            </marker>
+            <marker id="arrow3-p" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--primary)" />
+            </marker>
+          </defs>
+
+          <g class="svg-node" data-id="flow_sync">
+            <rect class="node-box" x="20" y="20" width="880" height="126" rx="10" fill="var(--surface-alt)" stroke="var(--c3)" stroke-width="1.6"/>
+            <text x="38" y="46" font-size="13" font-weight="700" fill="var(--text)">A. Saved Messages Snapshot Sync (Consent-Gated)</text>
+
+            <rect x="38" y="64" width="165" height="62" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="120" y="90" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Local SQLite Write</text>
+            <text x="120" y="109" text-anchor="middle" font-size="12" fill="var(--text-muted)">revision++</text>
+
+            <line x1="203" y1="95" x2="239" y2="95" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arrow3-p)"/>
+
+            <rect x="241" y="64" width="195" height="62" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="338" y="90" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Debounce / Max Wait</text>
+            <text x="338" y="109" text-anchor="middle" font-size="12" fill="var(--text-muted)">3s idle or 15s max</text>
+
+            <line x1="436" y1="95" x2="472" y2="95" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arrow3-p)"/>
+
+            <rect x="474" y="64" width="195" height="62" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="571" y="90" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Gzip Snapshot Export</text>
+            <text x="571" y="109" text-anchor="middle" font-size="12" fill="var(--text-muted)">tgramdrive_index.v1.db.gz</text>
+
+            <line x1="669" y1="95" x2="705" y2="95" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arrow3-p)"/>
+
+            <rect x="707" y="64" width="175" height="62" rx="8" fill="var(--surface)" stroke="var(--c3)"/>
+            <text x="794" y="90" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Saved Messages</text>
+            <text x="794" y="109" text-anchor="middle" font-size="12" fill="var(--text-muted)">editMessageMedia</text>
+          </g>
+
+          <g class="svg-node" data-id="flow_indexer">
+            <rect class="node-box" x="20" y="166" width="880" height="126" rx="10" fill="var(--surface-alt)" stroke="var(--c2)" stroke-width="1.6"/>
+            <text x="38" y="192" font-size="13" font-weight="700" fill="var(--text)">B. Mounted Channel History &amp; Media Indexer</text>
+
+            <rect x="38" y="210" width="185" height="62" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="130" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Mounted Channels</text>
+            <text x="130" y="255" text-anchor="middle" font-size="12" fill="var(--text-muted)">Active sources loop</text>
+
+            <line x1="223" y1="241" x2="259" y2="241" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow3)"/>
+
+            <rect x="261" y="210" width="225" height="62" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="373" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">5 Scan Filters (100/pg)</text>
+            <text x="373" y="255" text-anchor="middle" font-size="12" fill="var(--text-muted)">Raw + Doc + Media + Audio</text>
+
+            <line x1="486" y1="241" x2="522" y2="241" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow3)"/>
+
+            <rect x="524" y="210" width="165" height="62" rx="8" fill="var(--surface)" stroke="var(--warning)"/>
+            <text x="606" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">FloodWait Guard</text>
+            <text x="606" y="255" text-anchor="middle" font-size="12" fill="var(--text-muted)">FLOOD_WAIT_X backoff</text>
+
+            <line x1="689" y1="241" x2="725" y2="241" stroke="var(--text-muted)" stroke-width="1.5" marker-end="url(#arrow3)"/>
+
+            <rect x="727" y="210" width="155" height="62" rx="8" fill="var(--surface)" stroke="var(--success)"/>
+            <text x="804" y="236" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Upsert fs_nodes</text>
+            <text x="804" y="255" text-anchor="middle" font-size="12" fill="var(--text-muted)">+ backing_messages</text>
+          </g>
+
+          <g class="svg-node" data-id="flow_preview">
+            <rect class="node-box" x="20" y="312" width="880" height="134" rx="10" fill="var(--surface-alt)" stroke="var(--c4)" stroke-width="1.6"/>
+            <text x="38" y="338" font-size="13" font-weight="700" fill="var(--text)">C. Fast Medium-Clarity Previews &amp; Download Progress</text>
+
+            <rect x="38" y="356" width="190" height="70" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="133" y="380" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Tile / Preview Request</text>
+            <text x="133" y="399" text-anchor="middle" font-size="12" fill="var(--text-muted)">Thumbnail vs Preview</text>
+            <text x="133" y="416" text-anchor="middle" font-size="12" fill="var(--text-muted)">selector (~600-1280px)</text>
+
+            <line x1="228" y1="391" x2="264" y2="391" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arrow3-p)"/>
+
+            <rect x="266" y="356" width="195" height="70" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="363" y="380" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Cache Check First</text>
+            <text x="363" y="399" text-anchor="middle" font-size="12" fill="var(--text-muted)">getCachedBytesIfPresent</text>
+            <text x="363" y="416" text-anchor="middle" font-size="12" fill="var(--text-muted)">(offline / LRU hit)</text>
+
+            <line x1="461" y1="391" x2="497" y2="391" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arrow3-p)"/>
+
+            <rect x="499" y="356" width="185" height="70" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="591" y="380" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">TDLib Partial Fetch</text>
+            <text x="591" y="399" text-anchor="middle" font-size="12" fill="var(--text-muted)">downloadPreviewBytes</text>
+            <text x="591" y="416" text-anchor="middle" font-size="12" fill="var(--text-muted)">or 512 KB text/PDF slice</text>
+
+            <line x1="684" y1="391" x2="720" y2="391" stroke="var(--primary)" stroke-width="1.5" marker-end="url(#arrow3-p)"/>
+
+            <rect x="722" y="356" width="160" height="70" rx="8" fill="var(--surface)" stroke="var(--c4)"/>
+            <text x="802" y="380" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">ActiveTransferBar</text>
+            <text x="802" y="399" text-anchor="middle" font-size="12" fill="var(--text-muted)">Full Download %</text>
+            <text x="802" y="416" text-anchor="middle" font-size="12" fill="var(--text-muted)">updateFile stream</text>
+          </g>
+
+          <g class="svg-node" data-id="flow_streaming">
+            <rect class="node-box" x="20" y="466" width="880" height="134" rx="10" fill="var(--surface-alt)" stroke="var(--success)" stroke-width="1.6"/>
+            <text x="38" y="492" font-size="13" font-weight="700" fill="var(--text)">D. Byte-Range Streaming &amp; Protected LRU Cache</text>
+
+            <rect x="38" y="510" width="250" height="70" rx="8" fill="var(--surface)" stroke="var(--success)"/>
+            <text x="163" y="534" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Native: RangeStreamServer</text>
+            <text x="163" y="553" text-anchor="middle" font-size="12" fill="var(--text-muted)">127.0.0.1:&lt;port&gt; · HTTP 206</text>
+            <text x="163" y="570" text-anchor="middle" font-size="12" fill="var(--text-muted)">512 KB readFileChunk slices</text>
+
+            <rect x="312" y="510" width="276" height="70" rx="8" fill="var(--surface)" stroke="var(--warning)"/>
+            <text x="450" y="534" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">Web: stream_sw.js Adapter</text>
+            <text x="450" y="553" text-anchor="middle" font-size="12" fill="var(--text-muted)">/tgram_stream/&lt;nodeId&gt; · 1 MB cap</text>
+            <text x="450" y="570" text-anchor="middle" font-size="12" fill="var(--text-muted)">4096-byte aligned readFile</text>
+
+            <rect x="612" y="510" width="270" height="70" rx="8" fill="var(--surface)" stroke="var(--c5)"/>
+            <text x="747" y="534" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">AppCacheManager Eviction</text>
+            <text x="747" y="553" text-anchor="middle" font-size="12" fill="var(--text-muted)">lru_preview/ evicted by cap</text>
+            <text x="747" y="570" text-anchor="middle" font-size="12" fill="var(--success)">is_pinned = 1 never evicted</text>
+          </g>
+        </svg>
+      `,
+
+      schema: `
+        <svg viewBox="0 0 920 580" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arrow4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+            </marker>
+          </defs>
+
+          <text x="20" y="24" font-size="12" font-weight="600" fill="var(--text-muted)">SQLITE SCHEMA v1 (lib/data/db/schema.dart) &amp; PER-USER ISOLATION</text>
+
+          <g class="svg-node" data-id="db_mounted">
+            <rect class="node-box" x="20" y="42" width="260" height="175" rx="10" fill="var(--surface-alt)" stroke="var(--c2)" stroke-width="1.6"/>
+            <text x="36" y="68" font-size="13" font-weight="700" fill="var(--text)">mounted_sources</text>
+            <text x="36" y="88" font-size="12" fill="var(--text-muted)">PK: chat_id (INTEGER)</text>
+            <text x="36" y="106" font-size="12" fill="var(--text-muted)">title, source_type, is_active</text>
+            <text x="36" y="124" font-size="12" fill="var(--text-muted)">can_post, can_delete</text>
+            <text x="36" y="142" font-size="12" fill="var(--text-muted)">last_indexed_msg_id</text>
+            <line x1="36" y1="158" x2="262" y2="158" stroke="var(--border)"/>
+            <text x="36" y="178" font-size="13" font-weight="700" fill="var(--text)">sync_meta</text>
+            <text x="36" y="198" font-size="12" fill="var(--text-muted)">key (PK) -&gt; value (revision, etc.)</text>
+          </g>
+
+          <line x1="280" y1="120" x2="328" y2="120" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arrow4)"/>
+
+          <g class="svg-node" data-id="db_nodes">
+            <rect class="node-box" x="330" y="42" width="300" height="260" rx="10" fill="var(--surface-alt)" stroke="var(--primary)" stroke-width="1.8"/>
+            <text x="348" y="68" font-size="14" font-weight="700" fill="var(--text)">fs_nodes (Virtual Drive Tree)</text>
+            <text x="348" y="89" font-size="12" fill="var(--text-muted)">PK: id (UUIDv7 TEXT)</text>
+            <text x="348" y="107" font-size="12" fill="var(--text-muted)">FK: parent_id -&gt; fs_nodes(id)</text>
+            <text x="348" y="125" font-size="12" fill="var(--text-muted)">FK: source_chat_id -&gt; mounted_sources</text>
+            <text x="348" y="143" font-size="12" fill="var(--text-muted)">name, is_folder, mime_type, size_bytes</text>
+            <text x="348" y="161" font-size="12" fill="var(--text-muted)">sha256, is_starred, is_offline_pinned</text>
+            <text x="348" y="179" font-size="12" fill="var(--text-muted)">is_trashed, is_missing_on_telegram</text>
+            <text x="348" y="197" font-size="12" fill="var(--text-muted)">note, created_at, updated_at</text>
+            <line x1="348" y1="214" x2="612" y2="214" stroke="var(--border)"/>
+            <text x="348" y="236" font-size="13" font-weight="700" fill="var(--text)">backing_messages (1:1)</text>
+            <text x="348" y="256" font-size="12" fill="var(--text-muted)">PK/FK: node_id -&gt; fs_nodes(id)</text>
+            <text x="348" y="274" font-size="12" fill="var(--text-muted)">chat_id, message_id, telegram_file_id</text>
+          </g>
+
+          <line x1="630" y1="140" x2="678" y2="140" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arrow4)"/>
+
+          <g class="svg-node" data-id="db_tags_fts">
+            <rect class="node-box" x="680" y="42" width="220" height="260" rx="10" fill="var(--surface-alt)" stroke="var(--c4)" stroke-width="1.6"/>
+            <text x="698" y="68" font-size="13" font-weight="700" fill="var(--text)">tags &amp; node_tags</text>
+            <text x="698" y="89" font-size="12" fill="var(--text-muted)">tags(id PK, name, color_hex)</text>
+            <text x="698" y="107" font-size="12" fill="var(--text-muted)">node_tags(node_id, tag_id)</text>
+            <line x1="698" y1="126" x2="882" y2="126" stroke="var(--border)"/>
+            <text x="698" y="148" font-size="13" font-weight="700" fill="var(--text)">fs_nodes_fts (FTS5)</text>
+            <text x="698" y="169" font-size="12" fill="var(--text-muted)">node_id UNINDEXED</text>
+            <text x="698" y="187" font-size="12" fill="var(--text-muted)">name, note, tags_text</text>
+            <text x="698" y="205" font-size="12" fill="var(--text-muted)">tokenize='unicode61'</text>
+            <text x="698" y="240" font-size="12" fill="var(--success)">Synced in Gzip Snapshot</text>
+            <text x="698" y="258" font-size="12" fill="var(--text-muted)">(with fs_nodes &amp; tags)</text>
+          </g>
+
+          <line x1="480" y1="302" x2="480" y2="346" stroke="var(--text-muted)" stroke-width="1.6" marker-end="url(#arrow4)"/>
+
+          <g class="svg-node" data-id="db_cache_isolation">
+            <rect class="node-box" x="20" y="348" width="880" height="205" rx="10" fill="var(--surface-alt)" stroke="var(--c5)" stroke-width="1.6"/>
+            <text x="38" y="376" font-size="14" font-weight="700" fill="var(--text)">Local-Only Storage &amp; Strict Per-Account Isolation (Excluded from Cloud Sync)</text>
+
+            <rect x="38" y="394" width="270" height="140" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+            <text x="54" y="420" font-size="13" font-weight="700" fill="var(--text)">local_cache_entries</text>
+            <text x="54" y="442" font-size="12" fill="var(--text-muted)">PK/FK: node_id</text>
+            <text x="54" y="460" font-size="12" fill="var(--text-muted)">local_path, size_bytes</text>
+            <text x="54" y="478" font-size="12" fill="var(--text-muted)">last_accessed_at</text>
+            <text x="54" y="498" font-size="12" fill="var(--success)">is_pinned (1 = protected)</text>
+
+            <rect x="326" y="394" width="275" height="140" rx="8" fill="var(--surface)" stroke="var(--success)"/>
+            <text x="342" y="420" font-size="13" font-weight="700" fill="var(--text)">Native Paths (per userId)</text>
+            <text x="342" y="442" font-size="12" fill="var(--text-muted)">SQLite WAL + busy_timeout=5000:</text>
+            <text x="342" y="460" font-size="12" fill="var(--code)">accounts/&lt;userId&gt;/tgramdrive_local.db</text>
+            <text x="342" y="482" font-size="12" fill="var(--text-muted)">TDLib + Cache:</text>
+            <text x="342" y="500" font-size="12" fill="var(--code)">offline_pinned/ &amp; lru_preview/</text>
+
+            <rect x="618" y="394" width="264" height="140" rx="8" fill="var(--surface)" stroke="var(--warning)"/>
+            <text x="634" y="420" font-size="13" font-weight="700" fill="var(--text)">Web &amp; Keychain Namespaces</text>
+            <text x="634" y="442" font-size="12" fill="var(--text-muted)">SQLite WASM IDB VFS:</text>
+            <text x="634" y="460" font-size="12" fill="var(--code)">tgramdrive_db_&lt;userId&gt;</text>
+            <text x="634" y="482" font-size="12" fill="var(--text-muted)">SecureStore Keys:</text>
+            <text x="634" y="500" font-size="12" fill="var(--code)">tgramdrive.account.&lt;userId&gt;.*</text>
+          </g>
+        </svg>
+      `
+    };
+
+    const TAB_META = {
+      overview: {
+        title: 'Layered Architecture & Native/Web Bridges',
+        subtitle: 'Conditional imports cleanly split dart:io / FFI / HttpServer from WASM / IndexedDB / Service Worker.',
+        defaultNode: 'ui_layer'
+      },
+      auth: {
+        title: 'Startup Sequence, Auth State Machine & Router',
+        subtitle: '5-stage declarative router with biometric gating, TDLib auth states, and Web WASM/binlog recovery.',
+        defaultNode: 'route_login'
+      },
+      flows: {
+        title: 'Core Runtime Data Flows',
+        subtitle: 'Saved Messages cloud sync, rate-limited ChannelIndexer, medium previews, HTTP 206 / SW streaming & LRU cache.',
+        defaultNode: 'flow_streaming'
+      },
+      schema: {
+        title: 'SQLite Schema v1, FTS5 Search & Per-Account Isolation',
+        subtitle: 'Virtual filesystem tables synced via gzip snapshot vs. local-only cache tracking partitioned by userId.',
+        defaultNode: 'db_nodes'
+      }
+    };
+
+    function renderInspector(id) {
+      const info = DETAILS[id];
+      if (!info) return;
+
+      document.getElementById('inspector-badge').textContent = info.badge;
+
+      const filesHtml = info.files
+        .map(f => `<span class="file-chip">${f}</span>`)
+        .join('');
+
+      const pointsHtml = info.points
+        .map(p => `<li><span class="resp-bullet">•</span><span>${p}</span></li>`)
+        .join('');
+
+      document.getElementById('inspector-body').innerHTML = `
+        <div>
+          <h3 class="inspector-title">${info.title}</h3>
+          <p class="inspector-summary">${info.summary}</p>
+        </div>
+
+        <div>
+          <div class="section-label">Key Modules</div>
+          <div class="file-list">${filesHtml}</div>
+        </div>
+
+        <div>
+          <div class="section-label">Responsibilities</div>
+          <ul class="resp-list">${pointsHtml}</ul>
+        </div>
+
+        <div class="contract-box">
+          <div class="contract-title">Contract / Invariant</div>
+          <div>${info.contracts}</div>
+        </div>
+      `;
+
+      document.querySelectorAll('#diagram-container .svg-node').forEach(el => {
+        el.classList.toggle('is-selected', el.getAttribute('data-id') === id);
+      });
+    }
+
+    function renderTab(tab) {
+      const meta = TAB_META[tab];
+      document.getElementById('diagram-title').textContent = meta.title;
+      document.getElementById('diagram-subtitle').textContent = meta.subtitle;
+      document.getElementById('diagram-container').innerHTML = SVGS[tab];
+
+      document.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.classList.toggle('is-active', btn.getAttribute('data-tab') === tab);
+      });
+
+      document.querySelectorAll('#diagram-container .svg-node').forEach(node => {
+        node.addEventListener('click', () => {
+          renderInspector(node.getAttribute('data-id'));
+        });
+      });
+
+      renderInspector(meta.defaultNode);
+    }
+
+    const themeBtn = document.getElementById('theme-toggle');
+    let currentTheme = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+
+    function applyTheme(theme) {
+      currentTheme = theme;
+      document.documentElement.setAttribute('data-theme', theme);
+      themeBtn.textContent = theme === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme';
+    }
+
+    themeBtn.addEventListener('click', () => {
+      applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+    });
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => renderTab(btn.getAttribute('data-tab')));
+    });
+
+    applyTheme(currentTheme);
+    renderTab('overview');
+  </script>
+</body>
+</html>
