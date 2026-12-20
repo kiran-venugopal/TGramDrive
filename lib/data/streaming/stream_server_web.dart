@@ -5,36 +5,7 @@ import '../tdlib/telegram_gateway.dart';
 import 'stream_server.dart';
 
 String _effectiveMediaMime(FsNode node) {
-  final m = node.mimeType?.trim();
-  if (m != null && m.isNotEmpty && m != 'application/octet-stream') {
-    return m;
-  }
-  switch (Formatters.extensionOf(node.name)) {
-    case 'mp4':
-    case 'm4v':
-      return 'video/mp4';
-    case 'webm':
-      return 'video/webm';
-    case 'mov':
-      return 'video/quicktime';
-    case 'mkv':
-      return 'video/x-matroska';
-    case 'avi':
-      return 'video/x-msvideo';
-    case 'mp3':
-      return 'audio/mpeg';
-    case 'm4a':
-    case 'aac':
-      return 'audio/mp4';
-    case 'ogg':
-      return 'audio/ogg';
-    case 'wav':
-      return 'audio/wav';
-    case 'flac':
-      return 'audio/flac';
-    default:
-      return m ?? 'application/octet-stream';
-  }
+  return Formatters.resolveMediaMimeType(node.name, node.mimeType);
 }
 
 @JS('TGramWebBridge')
@@ -79,7 +50,9 @@ class WebStreamServerAdapter implements StreamServerAdapter {
         )
         .toDart;
     if (ok.toDart) {
-      return Uri.base.resolve('tgram_stream/${Uri.encodeComponent(node.id)}');
+      return Uri.base.resolve(
+        'tgram_stream/${Uri.encodeComponent(node.id)}/${Uri.encodeComponent(node.name)}',
+      );
     }
     // Fallback if Service Worker is still activating on first load
     final bytes = await _gateway.downloadBytes(

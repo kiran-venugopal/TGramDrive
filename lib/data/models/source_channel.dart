@@ -1,10 +1,14 @@
 enum SourceType {
-  savedMessages('saved_messages'),
-  channel('channel'),
-  supergroup('supergroup');
+  savedMessages('saved_messages', 'Saved Messages'),
+  channel('channel', 'Channel'),
+  supergroup('supergroup', 'Supergroup'),
+  group('group', 'Group'),
+  privateChat('private_chat', 'User'),
+  bot('bot', 'Bot');
 
-  const SourceType(this.dbValue);
+  const SourceType(this.dbValue, this.label);
   final String dbValue;
+  final String label;
 
   static SourceType fromDb(String raw) {
     return SourceType.values.firstWhere(

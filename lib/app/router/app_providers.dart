@@ -106,6 +106,7 @@ class WorkspaceState {
     this.totalFiles = 0,
     this.totalFolders = 0,
     this.totalBytes = 0,
+    this.recentSearches = const [],
     this.errorToast,
   });
 
@@ -131,6 +132,7 @@ class WorkspaceState {
   final int totalFiles;
   final int totalFolders;
   final int totalBytes;
+  final List<String> recentSearches;
   final String? errorToast;
 
   FsNode? get inspectedNode {
@@ -167,6 +169,7 @@ class WorkspaceState {
     int? totalFiles,
     int? totalFolders,
     int? totalBytes,
+    List<String>? recentSearches,
     String? errorToast,
     bool clearToast = false,
   }) {
@@ -197,6 +200,7 @@ class WorkspaceState {
       totalFiles: totalFiles ?? this.totalFiles,
       totalFolders: totalFolders ?? this.totalFolders,
       totalBytes: totalBytes ?? this.totalBytes,
+      recentSearches: recentSearches ?? this.recentSearches,
       errorToast: clearToast ? null : (errorToast ?? this.errorToast),
     );
   }
@@ -419,6 +423,8 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   final Map<String, Future<Uint8List?>> _thumbInFlight = {};
   final Map<String, Uint8List?> _previewCache = {};
   final Map<String, Future<Uint8List?>> _previewInFlight = {};
+  final Map<String, TelegramSenderInfo> _senderInfoCache = {};
+  final Map<String, Future<TelegramSenderInfo?>> _senderInfoInFlight = {};
 
   @override
   WorkspaceState build() {
@@ -664,6 +670,21 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   void clearFilters() {
     state = state.copyWith(filter: const SearchFilterQuery());
     refreshView();
+  }
+
+  void addRecentSearch(String term) {
+    final trimmed = term.trim();
+    if (trimmed.isEmpty) return;
+    final next = [
+      trimmed,
+      ...state.recentSearches
+          .where((t) => t.toLowerCase() != trimmed.toLowerCase()),
+    ].take(8).toList();
+    state = state.copyWith(recentSearches: next);
+  }
+
+  void clearRecentSearches() {
+    state = state.copyWith(recentSearches: const []);
   }
 
   void toggleSelection(String nodeId, {bool multi = false}) {
@@ -1220,6 +1241,42 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       }
     }();
     inFlight[node.id] = fut;
+    return fut;
+  }
+
+  /// Resolves and caches Telegram sender metadata (name, @username, source chat)
+  /// for preview display.
+  Future<TelegramSenderInfo?> loadSenderInfo(FsNode node) {
+    final bm = node.backingMessage;
+    final gw = _gateway;
+    if (bm == null || gw == null) return Future.value(null);
+
+    final key = '${bm.chatId}:${bm.messageId}';
+    final cached = _senderInfoCache[key];
+    if (cached != null) return Future.value(cached);
+    final existing = _senderInfoInFlight[key];
+    if (existing != null) return existing;
+
+    final fut = () async {
+      try {
+        final info = await gw.getMessageSenderInfo(
+          chatId: bm.chatId,
+          messageId: bm.messageId,
+        );
+        if (info != null) {
+          if (_senderInfoCache.length >= 200) {
+            _senderInfoCache.remove(_senderInfoCache.keys.first);
+          }
+          _senderInfoCache[key] = info;
+        }
+        return info;
+      } catch (_) {
+        return null;
+      } finally {
+        _senderInfoInFlight.remove(key);
+      }
+    }();
+    _senderInfoInFlight[key] = fut;
     return fut;
   }
 

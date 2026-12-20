@@ -17,6 +17,9 @@ class LocalDatabase {
   final CommonDatabase db;
   final bool _enableWal;
 
+  static const _effectiveDateExpr =
+      'CASE WHEN n.is_folder = 1 THEN n.updated_at ELSE COALESCE(NULLIF(n.created_at, 0), n.updated_at) END';
+
   static Future<LocalDatabase> openForUser({
     String? baseDirPath,
     required int userId,
@@ -328,7 +331,7 @@ class LocalDatabase {
           sha256,
           note,
           createdAt ?? now,
-          now,
+          createdAt ?? now,
         ],
       );
       db.execute(
@@ -744,7 +747,16 @@ class LocalDatabase {
     SearchFilterQuery? filter,
   }) {
     if (filter != null && filter.hasAnyFilter) {
-      return searchNodes(filter, sortBy: sortBy, ascending: ascending);
+      final results = searchNodes(filter, sortBy: sortBy, ascending: ascending);
+      if (section == VirtualNavSection.media) {
+        return results
+            .where((n) =>
+                !n.isFolder &&
+                (n.category == FileCategory.image ||
+                    n.category == FileCategory.video))
+            .toList();
+      }
+      return results;
     }
 
     final where = <String>[];
@@ -759,7 +771,9 @@ class LocalDatabase {
           where.add('n.parent_id = ?');
           args.add(currentFolderId);
         }
+      case VirtualNavSection.media:
       case VirtualNavSection.allFiles:
+      case VirtualNavSection.search:
         where.add('n.is_trashed = 0');
         where.add('n.is_folder = 0');
       case VirtualNavSection.sources:
@@ -778,7 +792,7 @@ class LocalDatabase {
         final cutoff = DateTime.now()
             .subtract(const Duration(days: 30))
             .millisecondsSinceEpoch;
-        where.add('n.updated_at >= ?');
+        where.add('$_effectiveDateExpr >= ?');
         args.add(cutoff);
       case VirtualNavSection.offline:
         where.add('n.is_trashed = 0');
@@ -805,7 +819,15 @@ class LocalDatabase {
       ''',
       args,
     );
-    return _hydrateNodes(rows);
+    final hydrated = _hydrateNodes(rows);
+    if (section == VirtualNavSection.media) {
+      return hydrated
+          .where((n) =>
+              n.category == FileCategory.image ||
+              n.category == FileCategory.video)
+          .toList();
+    }
+    return hydrated;
   }
 
   /// Sub-100ms FTS5 full-text search combined with multi-faceted filters (FR-5.1, FR-5.2).
@@ -859,11 +881,11 @@ class LocalDatabase {
     }
 
     if (query.afterEpochMs != null) {
-      where.add('n.updated_at >= ?');
+      where.add('$_effectiveDateExpr >= ?');
       args.add(query.afterEpochMs);
     }
     if (query.beforeEpochMs != null) {
-      where.add('n.updated_at <= ?');
+      where.add('$_effectiveDateExpr <= ?');
       args.add(query.beforeEpochMs);
     }
 
@@ -916,7 +938,8 @@ class LocalDatabase {
     return switch (sortBy) {
       FileSortField.name => 'n.name COLLATE NOCASE $dir',
       FileSortField.size => 'n.size_bytes $dir, n.name COLLATE NOCASE ASC',
-      FileSortField.updated => 'n.updated_at $dir, n.name COLLATE NOCASE ASC',
+      FileSortField.updated =>
+        '$_effectiveDateExpr $dir, n.name COLLATE NOCASE ASC',
     };
   }
 

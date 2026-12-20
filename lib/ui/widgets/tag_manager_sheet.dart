@@ -138,7 +138,7 @@ class _TagManagerDialogState extends State<TagManagerDialog> {
                       }
                     },
                     style: FilledButton.styleFrom(
-                      backgroundColor: TGramColors.darkPrimary,
+                      backgroundColor: TGramColors.brandSky,
                       foregroundColor: Colors.white,
                       shape: const StadiumBorder(),
                     ),
@@ -195,7 +195,7 @@ class _TagManagerDialogState extends State<TagManagerDialog> {
                       Navigator.of(context).pop();
                     },
                     style: FilledButton.styleFrom(
-                      backgroundColor: TGramColors.darkPrimary,
+                      backgroundColor: TGramColors.brandSky,
                       foregroundColor: Colors.white,
                       shape: const StadiumBorder(),
                     ),

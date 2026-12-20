@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
+import '../../core/utils/formatters.dart';
 import '../models/fs_node.dart';
 import '../tdlib/telegram_gateway.dart';
 
 /// Lightweight local loopback HTTP server (`127.0.0.1:<ephemeral_port>`) that
 /// translates `Range: bytes=start-end` requests into MTProto chunk reads,
-/// enabling instant video/audio scrubbing without downloading full files first (FR-6.2).
+/// enabling instant video/audio scrubbing across all container formats (MP4,
+/// MKV, AVI, MOV, WebM, TS, FLV, WMV, etc.) without downloading full files first (FR-6.2).
 class RangeStreamServer {
   RangeStreamServer(this._gateway, {this.onMissingMessage});
 
@@ -28,40 +30,44 @@ class RangeStreamServer {
 
   Uri registerAndGetStreamUri(FsNode node) {
     if (_server == null) {
-      throw StateError('RangeStreamServer must be started before registering nodes.');
+      throw StateError(
+          'RangeStreamServer must be started before registering nodes.');
     }
     _registeredNodes[node.id] = node;
-    return Uri.parse('http://127.0.0.1:${_server!.port}/stream/${node.id}');
+    final encodedName = Uri.encodeComponent(node.name);
+    return Uri.parse(
+        'http://127.0.0.1:${_server!.port}/stream/${node.id}/$encodedName');
   }
 
   Future<void> _handleRequest(HttpRequest request) async {
+    final segments = request.uri.pathSegments;
+    if (segments.length < 2 || segments.length > 3 || segments[0] != 'stream') {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+
+    final nodeId = segments[1];
+    final node = _registeredNodes[nodeId];
+    if (node == null || node.backingMessage == null) {
+      request.response.statusCode = HttpStatus.notFound;
+      await request.response.close();
+      return;
+    }
+
+    final mime = Formatters.resolveMediaMimeType(node.name, node.mimeType);
+
     try {
-      final segments = request.uri.pathSegments;
-      if (segments.length != 2 || segments[0] != 'stream') {
-        request.response.statusCode = HttpStatus.notFound;
-        await request.response.close();
-        return;
-      }
-
-      final nodeId = segments[1];
-      final node = _registeredNodes[nodeId];
-      if (node == null || node.backingMessage == null) {
-        request.response.statusCode = HttpStatus.notFound;
-        await request.response.close();
-        return;
-      }
-
       // Fast path if file is already pinned/cached locally on disk
       if (node.localCachedPath != null) {
         final localFile = File(node.localCachedPath!);
         if (await localFile.exists()) {
-          await _serveLocalFile(request, localFile, node.mimeType);
+          await _serveLocalFile(request, localFile, mime, node.name);
           return;
         }
       }
 
       final totalSize = node.sizeBytes;
-      final mime = node.mimeType ?? 'application/octet-stream';
       final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
 
       int start = 0;
@@ -76,14 +82,20 @@ class RangeStreamServer {
         final parsedEnd = parts.length > 1 ? int.tryParse(parts[1]) : null;
         if (parsedStart != null) {
           start = parsedStart.clamp(0, max(0, totalSize - 1));
-          end = (parsedEnd ?? (totalSize - 1)).clamp(start, max(0, totalSize - 1));
+          end = (parsedEnd ?? (totalSize - 1))
+              .clamp(start, max(0, totalSize - 1));
         }
       }
 
       final contentLength = totalSize == 0 ? 0 : (end - start + 1);
       final resp = request.response;
+      resp.bufferOutput = false;
       resp.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
       resp.headers.set(HttpHeaders.contentTypeHeader, mime);
+      resp.headers.set(
+        'Content-Disposition',
+        'inline; filename="${node.name.replaceAll('"', '_')}"',
+      );
       resp.headers.contentLength = contentLength;
 
       if (isPartial) {
@@ -101,10 +113,16 @@ class RangeStreamServer {
         return;
       }
 
+      var clientClosed = false;
+      unawaited(resp.done.then(
+        (_) => clientClosed = true,
+        onError: (_) => clientClosed = true,
+      ));
+
       const chunkSize = 512 * 1024; // 512 KB streaming chunks
       var cursor = start;
       final bm = node.backingMessage!;
-      while (cursor <= end) {
+      while (cursor <= end && !clientClosed) {
         final toRead = min(chunkSize, end - cursor + 1);
         final chunk = await _gateway.readFileChunk(
           chatId: bm.chatId,
@@ -113,19 +131,24 @@ class RangeStreamServer {
           count: toRead,
           telegramFileId: bm.telegramFileId,
         );
-        if (chunk.isEmpty) break;
+        if (chunk.isEmpty || clientClosed) break;
         resp.add(chunk);
+        await resp.flush();
         cursor += chunk.length;
       }
-      await resp.flush();
-      await resp.close();
-    } on MissingTelegramMessageException {
-      final segments = request.uri.pathSegments;
-      if (segments.length == 2) {
-        onMissingMessage?.call(segments[1]);
+      if (!clientClosed) {
+        await resp.close();
       }
-      request.response.statusCode = HttpStatus.gone;
-      await request.response.close();
+    } on MissingTelegramMessageException {
+      onMissingMessage?.call(nodeId);
+      try {
+        request.response.statusCode = HttpStatus.gone;
+        await request.response.close();
+      } catch (_) {}
+    } on SocketException {
+      // Client (e.g. mpv during seek/probe) closed connection early — expected.
+    } on HttpException {
+      // Client closed connection early — expected during seeking.
     } catch (_) {
       try {
         request.response.statusCode = HttpStatus.internalServerError;
@@ -137,7 +160,8 @@ class RangeStreamServer {
   Future<void> _serveLocalFile(
     HttpRequest request,
     File file,
-    String? mimeType,
+    String mimeType,
+    String fileName,
   ) async {
     final total = await file.length();
     final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
@@ -155,9 +179,10 @@ class RangeStreamServer {
 
     final resp = request.response;
     resp.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    resp.headers.set(HttpHeaders.contentTypeHeader, mimeType);
     resp.headers.set(
-      HttpHeaders.contentTypeHeader,
-      mimeType ?? 'application/octet-stream',
+      'Content-Disposition',
+      'inline; filename="${fileName.replaceAll('"', '_')}"',
     );
     resp.headers.contentLength = total == 0 ? 0 : (end - start + 1);
     if (isPartial) {

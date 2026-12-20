@@ -4,20 +4,44 @@
   const clients = new Map();
   const pendingMessageSends = new Map(); // clientId -> Map<tempMsgId, {resolve, reject, timer}>
   const pendingFileDownloads = new Map(); // clientId -> Map<fileId, Set<{resolve, reject, timer}>>
+  const activeStreamMetas = new Map(); // nodeId -> stream metadata for SW recovery
+  const fileLocks = new Map(); // fileKey -> tail Promise to serialize TDLib downloadFile per file
+  const MAX_TDWEB_MEMFS_OFFSET = 1536 * 1024 * 1024; // 1.5 GB safe Emscripten MEMFS ceiling
   let nextClientId = 1;
+
+  function withFileLock(key, fn) {
+    const prev = fileLocks.get(key) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    fileLocks.set(key, tail);
+    tail.then(() => {
+      if (fileLocks.get(key) === tail) {
+        fileLocks.delete(key);
+      }
+    });
+    return run;
+  }
 
   // Register Service Worker for zero-backend 206 Partial Content streaming
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('stream_sw.js').catch(() => {});
+    navigator.serviceWorker
+      .register('stream_sw.js?v=6')
+      .then((reg) => reg.update().catch(() => {}))
+      .catch(() => {});
     navigator.serviceWorker.addEventListener('message', async (event) => {
       const msg = event.data;
-      if (!msg || msg.type !== 'tgram_read_chunk') return;
+      if (!msg) return;
       const port = event.ports && event.ports[0];
       if (!port) return;
+      if (msg.type === 'tgram_lookup_stream') {
+        port.postMessage({ meta: activeStreamMetas.get(msg.nodeId) || null });
+        return;
+      }
+      if (msg.type !== 'tgram_read_chunk') return;
       try {
         const client = clients.values().next().value;
         if (!client) throw new Error('TDLib web client not initialized');
-        const bytes = await readChunkViaTdweb(
+        const result = await readChunkViaTdweb(
           client,
           msg.chatId,
           msg.messageId,
@@ -25,7 +49,11 @@
           msg.offset,
           msg.count
         );
-        port.postMessage({ bytes }, [bytes.buffer]);
+        const safeBytes = result.bytes.slice();
+        port.postMessage(
+          { bytes: safeBytes, totalSize: result.totalSize || 0 },
+          [safeBytes.buffer]
+        );
       } catch (err) {
         port.postMessage({ error: toReadableError(err).message });
       }
@@ -186,42 +214,174 @@
     return fileObj;
   }
 
+  async function getTdFileInfo(client, fileId) {
+    const res = await client.send({
+      '@type': 'getFile',
+      file_id: fileId,
+    });
+    if (!res || res['@type'] === 'error') {
+      throw toReadableError(res);
+    }
+    return res;
+  }
+
+  async function getDownloadedPrefixCount(client, fileId, offset) {
+    try {
+      const res = await client.send({
+        '@type': 'getFileDownloadedPrefixSize',
+        file_id: fileId,
+        offset,
+      });
+      if (!res || res['@type'] === 'error') return 0;
+      return typeof res.count === 'number' ? res.count : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  async function waitForPartialBytes(client, fileId, offset, minWanted) {
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const info = await getTdFileInfo(client, fileId).catch(() => null);
+      if (info && info.local && info.local.is_downloading_completed) {
+        return Math.max(minWanted, info.size || info.expected_size || minWanted);
+      }
+      const prefix = await getDownloadedPrefixCount(client, fileId, offset);
+      if (prefix >= minWanted || prefix > 0) {
+        return prefix;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    return 0;
+  }
+
+  async function readFilePartStrict(client, fileId, offset, count) {
+    const part = await client.send({
+      '@type': 'readFile',
+      file_id: fileId,
+      offset,
+      count,
+    });
+    if (!part || part['@type'] === 'error') {
+      throw toReadableError(part);
+    }
+    return await extractBytesFromTdData(part.data);
+  }
+
+  async function downloadChunkAndRead(client, clientId, fileId, offset, count) {
+    if (offset >= MAX_TDWEB_MEMFS_OFFSET) {
+      throw new Error('WEB_WASM_MEMORY_LIMIT');
+    }
+
+    let fileObj = await getTdFileInfo(client, fileId);
+    let totalSize =
+      (fileObj &&
+        (fileObj.size ||
+          fileObj.expected_size ||
+          (fileObj.local && fileObj.local.downloaded_size))) ||
+      0;
+
+    if (totalSize > 0 && offset >= totalSize) {
+      return { bytes: new Uint8Array(0), totalSize };
+    }
+
+    const wanted = totalSize > 0 ? Math.min(count, totalSize - offset) : count;
+    if (wanted <= 0) {
+      return { bytes: new Uint8Array(0), totalSize };
+    }
+
+    let readableCount = wanted;
+    const isComplete = Boolean(fileObj && fileObj.local && fileObj.local.is_downloading_completed);
+
+    if (!isComplete) {
+      const block = 4096;
+      const alignedOffset = Math.floor(offset / block) * block;
+      const delta = offset - alignedOffset;
+      const rawLimit = Math.ceil((delta + wanted) / block) * block;
+      const alignedLimit =
+        totalSize > 0 ? Math.min(rawLimit, Math.max(1, totalSize - alignedOffset)) : rawLimit;
+
+      const dl = await client.send({
+        '@type': 'downloadFile',
+        file_id: fileId,
+        priority: 32,
+        offset: alignedOffset,
+        limit: alignedLimit,
+        synchronous: true,
+      });
+      if (dl && dl['@type'] === 'error') {
+        throw toReadableError(dl);
+      }
+      if (dl) {
+        totalSize =
+          dl.size ||
+          dl.expected_size ||
+          (dl.local && dl.local.downloaded_size) ||
+          totalSize;
+      }
+
+      let prefix = await getDownloadedPrefixCount(client, fileId, offset);
+      if (prefix <= 0) {
+        prefix = await waitForPartialBytes(client, fileId, offset, Math.min(wanted, 65536));
+      }
+      if (prefix > 0) {
+        readableCount = Math.min(wanted, prefix);
+      }
+      // Refresh FileManager metadata in tdweb before readFile.
+      await getTdFileInfo(client, fileId).catch(() => null);
+    }
+
+    try {
+      const bytes = await readFilePartStrict(client, fileId, offset, readableCount);
+      if (bytes.byteLength > 0) {
+        return { bytes, totalSize };
+      }
+    } catch (_) {
+      // Fall through only for moderately sized files so large videos never OOM WASM MEMFS.
+    }
+
+    if (totalSize > 0 && totalSize <= 32 * 1024 * 1024) {
+      const fullInfo = await ensureFileDownloaded(client, clientId, fileId, 0, 0);
+      totalSize =
+        (fullInfo &&
+          (fullInfo.size ||
+            fullInfo.expected_size ||
+            (fullInfo.local && fullInfo.local.downloaded_size))) ||
+        totalSize;
+      const clampedWanted = totalSize > 0 ? Math.min(wanted, Math.max(0, totalSize - offset)) : wanted;
+      if (clampedWanted <= 0) {
+        return { bytes: new Uint8Array(0), totalSize };
+      }
+      const fallbackBytes = await readFilePartStrict(client, fileId, offset, clampedWanted);
+      if (fallbackBytes.byteLength > 0) {
+        return { bytes: fallbackBytes, totalSize };
+      }
+    }
+    throw new Error('TDLib could not read requested media range');
+  }
+
   async function readChunkViaTdweb(client, chatId, messageId, knownFileId, offset, count) {
+    if (offset >= MAX_TDWEB_MEMFS_OFFSET) {
+      throw new Error('WEB_WASM_MEMORY_LIMIT');
+    }
     const clientEntry = Array.from(clients.entries()).find(([, c]) => c === client);
     const clientId = clientEntry ? clientEntry[0] : 0;
+    const lockKey = `${chatId}:${messageId}`;
 
-    let fileId = await resolveTdFileId(client, chatId, messageId, knownFileId);
-    const block = 4096;
-    const alignedOffset = Math.floor(offset / block) * block;
-    const delta = offset - alignedOffset;
-    const alignedCount = Math.min(1024 * 1024, Math.ceil((delta + count) / block) * block);
-
-    try {
-      await ensureFileDownloaded(client, clientId, fileId, alignedOffset, alignedCount);
-    } catch (_) {
-      fileId = await resolveTdFileId(client, chatId, messageId, '', true);
-      await ensureFileDownloaded(client, clientId, fileId, alignedOffset, alignedCount);
-    }
-
-    let part;
-    try {
-      part = await client.send({
-        '@type': 'readFile',
-        file_id: fileId,
-        offset,
-        count,
-      });
-    } catch (_) {
-      fileId = await resolveTdFileId(client, chatId, messageId, '', true);
-      await ensureFileDownloaded(client, clientId, fileId, alignedOffset, alignedCount);
-      part = await client.send({
-        '@type': 'readFile',
-        file_id: fileId,
-        offset,
-        count,
-      });
-    }
-    return await extractBytesFromTdData(part && part.data);
+    return withFileLock(lockKey, async () => {
+      let fileId = await resolveTdFileId(client, chatId, messageId, knownFileId);
+      try {
+        return await downloadChunkAndRead(client, clientId, fileId, offset, count);
+      } catch (err) {
+        const msg = err && err.message ? err.message : '';
+        if (msg.includes('WEB_WASM_MEMORY_LIMIT')) {
+          throw err;
+        }
+        // Refresh message/fileId from TDLib in case SQLite held a stale file_id from an earlier session.
+        fileId = await resolveTdFileId(client, chatId, messageId, '', true);
+        return await downloadChunkAndRead(client, clientId, fileId, offset, count);
+      }
+    });
   }
 
   function toReadableError(err) {
@@ -532,7 +692,8 @@
       const client = clients.get(clientId);
       if (!client) throw new Error('TDLib web client not found');
       try {
-        return await readChunkViaTdweb(client, chatId, messageId, knownFileId, offset, count);
+        const result = await readChunkViaTdweb(client, chatId, messageId, knownFileId, offset, count);
+        return result.bytes;
       } catch (err) {
         throw toReadableError(err);
       }
@@ -602,20 +763,30 @@
     },
 
     async registerStream(nodeId, chatId, messageId, telegramFileId, sizeBytes, mimeType) {
-      const hasController = await waitForSwController();
+      const meta = {
+        type: 'register_stream',
+        nodeId,
+        chatId,
+        messageId,
+        telegramFileId,
+        sizeBytes,
+        mimeType,
+      };
+      activeStreamMetas.set(nodeId, meta);
+      const hasController = await waitForSwController(2000);
       if (!hasController) return false;
       try {
         const reg = await navigator.serviceWorker.ready;
         const worker = navigator.serviceWorker.controller || (reg && reg.active);
         if (worker) {
-          worker.postMessage({
-            type: 'register_stream',
-            nodeId,
-            chatId,
-            messageId,
-            telegramFileId,
-            sizeBytes,
-            mimeType,
+          await new Promise((resolve) => {
+            const channel = new MessageChannel();
+            const timer = setTimeout(() => resolve(true), 1200);
+            channel.port1.onmessage = () => {
+              clearTimeout(timer);
+              resolve(true);
+            };
+            worker.postMessage(meta, [channel.port2]);
           });
           return true;
         }

@@ -262,7 +262,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: active ? TGramColors.darkPrimary : Colors.transparent,
+        color: active ? TGramColors.brandSky : Colors.transparent,
         borderRadius: BorderRadius.circular(999),
       ),
       child: Row(
@@ -372,7 +372,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       .read(authProvider.notifier)
                       .submitCode(_codeCtrl.text),
               style: FilledButton.styleFrom(
-                backgroundColor: TGramColors.darkPrimary,
+                backgroundColor: TGramColors.brandSky,
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: const StadiumBorder(),
@@ -422,7 +422,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       .read(authProvider.notifier)
                       .submitPassword(_passwordCtrl.text),
               style: FilledButton.styleFrom(
-                backgroundColor: TGramColors.darkPrimary,
+                backgroundColor: TGramColors.brandSky,
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: const StadiumBorder(),
@@ -539,7 +539,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             FilledButton.icon(
               onPressed: auth.isBusy ? null : _submitPhone,
               style: FilledButton.styleFrom(
-                backgroundColor: TGramColors.darkPrimary,
+                backgroundColor: TGramColors.brandSky,
                 foregroundColor: Colors.white,
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: const StadiumBorder(),

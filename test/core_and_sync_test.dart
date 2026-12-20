@@ -432,6 +432,195 @@ void main() {
       expect(await store.readSessionSecret(1001), isNull);
       expect(TelegramConfig.defaults.isValid, isFalse);
     });
+
+    test('Formatters categorizes and resolves MIME types for all video formats', () {
+      const videoFiles = [
+        ('movie.mp4', 'video/mp4'),
+        ('episode.mkv', 'video/x-matroska'),
+        ('clip.avi', 'video/x-msvideo'),
+        ('stream.ts', 'video/mp2t'),
+        ('bluray.m2ts', 'video/mp2t'),
+        ('flash.flv', 'video/x-flv'),
+        ('legacy.wmv', 'video/x-ms-wmv'),
+        ('mobile.3gp', 'video/3gpp'),
+        ('dvd.vob', 'video/mpeg'),
+        ('real.rmvb', 'application/vnd.rn-realmedia-vbr'),
+        ('web.webm', 'video/webm'),
+        ('apple.mov', 'video/quicktime'),
+      ];
+      for (final (name, expectedMime) in videoFiles) {
+        expect(
+          Formatters.categorize(name, 'application/octet-stream'),
+          FileCategory.video,
+          reason: '$name should categorize as video',
+        );
+        expect(
+          Formatters.resolveMediaMimeType(name, 'application/octet-stream'),
+          expectedMime,
+          reason: '$name should resolve MIME type',
+        );
+      }
+    });
+
+    test('fetchAvailableSourcesFromTdlib supports users, bots, groups, supergroups, channels, and Saved Messages', () async {
+      final sources = await fetchAvailableSourcesFromTdlib(
+        myUserId: 1001,
+        send: (req) async {
+          switch (req['@type']) {
+            case 'loadChats':
+              throw StateError('404 all loaded');
+            case 'getChats':
+              final listType = (req['chat_list'] as Map)['@type'];
+              if (listType == 'chatListArchive') {
+                return {'chat_ids': <int>[2002]};
+              }
+              return {'chat_ids': <int>[1001, 2001, 3001, -1004001, -1005001]};
+            case 'getChat':
+              final cid = req['chat_id'] as int;
+              return switch (cid) {
+                1001 => {
+                    'id': 1001,
+                    'title': 'Saved Messages',
+                    'type': {'@type': 'chatTypePrivate', 'user_id': 1001},
+                  },
+                2001 => {
+                    'id': 2001,
+                    'title': 'Jordan Lee',
+                    'type': {'@type': 'chatTypePrivate', 'user_id': 2001},
+                    'permissions': {'can_send_documents': true},
+                  },
+                2002 => {
+                    'id': 2002,
+                    'title': 'ArchiveHelperBot',
+                    'type': {'@type': 'chatTypePrivate', 'user_id': 2002},
+                    'permissions': {'can_send_messages': true},
+                  },
+                3001 => {
+                    'id': 3001,
+                    'title': 'Family Chat',
+                    'type': {'@type': 'chatTypeBasicGroup', 'basic_group_id': 31},
+                    'permissions': {'can_send_documents': true},
+                  },
+                -1004001 => {
+                    'id': -1004001,
+                    'title': 'Movies Vault',
+                    'type': {
+                      '@type': 'chatTypeSupergroup',
+                      'supergroup_id': 41,
+                      'is_channel': true,
+                    },
+                  },
+                _ => {
+                    'id': -1005001,
+                    'title': 'Design Team',
+                    'type': {
+                      '@type': 'chatTypeSupergroup',
+                      'supergroup_id': 51,
+                      'is_channel': false,
+                    },
+                    'permissions': {'can_send_messages': true},
+                  },
+              };
+            case 'getUser':
+              final uid = req['user_id'] as int;
+              return {
+                'id': uid,
+                'first_name': uid == 2002 ? 'ArchiveHelperBot' : 'Jordan',
+                'type': {
+                  '@type': uid == 2002 ? 'userTypeBot' : 'userTypeRegular',
+                },
+              };
+            case 'getBasicGroup':
+              return {'id': 31, 'member_count': 6};
+            case 'getSupergroup':
+              final sgId = req['supergroup_id'] as int;
+              return {
+                'id': sgId,
+                'member_count': sgId == 41 ? 1200 : 25,
+                'status': {'@type': 'chatMemberStatusMember'},
+              };
+          }
+          return const {};
+        },
+      );
+
+      expect(sources.map((s) => s.sourceType).toList(), [
+        SourceType.savedMessages,
+        SourceType.privateChat,
+        SourceType.group,
+        SourceType.channel,
+        SourceType.supergroup,
+        SourceType.bot,
+      ]);
+      expect(sources.firstWhere((s) => s.chatId == 2002).title, 'ArchiveHelperBot');
+      expect(sources.firstWhere((s) => s.chatId == 2001).canPost, isTrue);
+    });
+
+    test('upsertTelegramFile, displayTimestampMs, Recent, and date sort use actual Telegram upload date', () {
+      final db = LocalDatabase.openInMemory();
+      addTearDown(db.close);
+
+      const source = SourceChannel(
+        chatId: 777001,
+        accessHash: 0,
+        title: 'Saved Messages',
+        sourceType: SourceType.savedMessages,
+        canPost: true,
+        canDelete: true,
+      );
+      db.setMountedSources([source]);
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final sixtyDaysAgo = DateTime.now()
+          .subtract(const Duration(days: 60))
+          .millisecondsSinceEpoch;
+      final twoDaysAgo = DateTime.now()
+          .subtract(const Duration(days: 2))
+          .millisecondsSinceEpoch;
+
+      final oldFile = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 10,
+        name: 'OldUpload.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        createdAt: sixtyDaysAgo,
+      );
+      final recentFile = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 11,
+        name: 'RecentUpload.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        createdAt: twoDaysAgo,
+      );
+
+      expect(oldFile.createdAt, sixtyDaysAgo);
+      expect(oldFile.updatedAt, sixtyDaysAgo);
+      expect(oldFile.displayTimestampMs, sixtyDaysAgo);
+
+      // Even if a file's updated_at is mutated (e.g. starred or legacy scan stamp),
+      // displayTimestampMs, Recent, and date ordering still respect original upload time.
+      db.db.execute(
+        'UPDATE fs_nodes SET updated_at = ? WHERE id = ?',
+        [now, oldFile.id],
+      );
+      final refreshedOld = db.getNodeById(oldFile.id)!;
+      expect(refreshedOld.displayTimestampMs, sixtyDaysAgo);
+
+      final recent = db.listNodes(section: VirtualNavSection.recent);
+      expect(recent.map((n) => n.name), equals([recentFile.name]));
+
+      final allByDate = db.listNodes(
+        section: VirtualNavSection.allFiles,
+        sortBy: FileSortField.updated,
+        ascending: false,
+      );
+      expect(
+        allByDate.map((n) => n.name).toList(),
+        equals(['RecentUpload.pdf', 'OldUpload.pdf']),
+      );
+    });
   });
 }
 

@@ -410,107 +410,11 @@ class TdlibTelegramGateway implements TelegramGateway {
   }
 
   @override
-  Future<List<SourceChannel>> fetchAvailableChannels() async {
-    final myId = _authState.user?.id;
-    try {
-      await _send({'@type': 'loadChats', 'limit': 100});
-    } catch (_) {
-      // loadChats throws 404 when all chats are already loaded
-    }
-    final chatsRes = await _send({
-      '@type': 'getChats',
-      'limit': 200,
-    });
-    final chatIds = (chatsRes['chat_ids'] as List<dynamic>? ?? const [])
-        .map((e) => (e as num).toInt())
-        .toList();
-
-    final sources = <SourceChannel>[];
-    for (final chatId in chatIds) {
-      final chat = await _send({'@type': 'getChat', 'chat_id': chatId});
-      final typeObj = chat['type'] as Map<String, dynamic>? ?? const {};
-      final chatType = typeObj['@type'] as String?;
-
-      if (chatId == myId) {
-        sources.add(SourceChannel(
-          chatId: chatId,
-          accessHash: 0,
-          title: 'Saved Messages',
-          sourceType: SourceType.savedMessages,
-          canPost: true,
-          canDelete: true,
-        ));
-        continue;
-      }
-
-      if (chatType == 'chatTypeSupergroup') {
-        final sgId = (typeObj['supergroup_id'] as num).toInt();
-        final isChannel = (typeObj['is_channel'] as bool?) ?? false;
-        final sg = await _send({
-          '@type': 'getSupergroup',
-          'supergroup_id': sgId,
-        });
-        final status = sg['status'] as Map<String, dynamic>? ?? const {};
-        final statusType = status['@type'] as String?;
-        final isCreator = statusType == 'chatMemberStatusCreator';
-        final isAdmin = statusType == 'chatMemberStatusAdministrator';
-        final perms = chat['permissions'] as Map<String, dynamic>? ?? const {};
-        final canSendDocs = (perms['can_send_documents'] as bool?) ??
-            (perms['can_send_messages'] as bool?) ??
-            false;
-        final canPost = isChannel
-            ? (isCreator ||
-                (isAdmin && (status['can_post_messages'] as bool? ?? false)))
-            : (isCreator || isAdmin || canSendDocs);
-        final canDelete = isCreator ||
-            (isAdmin && (status['can_delete_messages'] as bool? ?? false));
-
-        sources.add(SourceChannel(
-          chatId: chatId,
-          accessHash: sgId,
-          title: chat['title'] as String? ?? 'Channel $chatId',
-          sourceType: isChannel ? SourceType.channel : SourceType.supergroup,
-          canPost: canPost,
-          canDelete: canDelete,
-          memberCount: (sg['member_count'] as num?)?.toInt() ?? 0,
-        ));
-      } else if (chatType == 'chatTypeBasicGroup') {
-        final perms = chat['permissions'] as Map<String, dynamic>? ?? const {};
-        final canPost = (perms['can_send_documents'] as bool?) ??
-            (perms['can_send_messages'] as bool?) ??
-            true;
-        sources.add(SourceChannel(
-          chatId: chatId,
-          accessHash: 0,
-          title: chat['title'] as String? ?? 'Group $chatId',
-          sourceType: SourceType.supergroup,
-          canPost: canPost,
-          canDelete: true,
-        ));
-      }
-    }
-
-    // Ensure Saved Messages is always offered even if not yet in recent chats
-    if (myId != null && !sources.any((s) => s.chatId == myId)) {
-      final savedChat = await _send({
-        '@type': 'createPrivateChat',
-        'user_id': myId,
-        'force': false,
-      });
-      sources.insert(
-        0,
-        SourceChannel(
-          chatId: (savedChat['id'] as num).toInt(),
-          accessHash: 0,
-          title: 'Saved Messages',
-          sourceType: SourceType.savedMessages,
-          canPost: true,
-          canDelete: true,
-        ),
-      );
-    }
-
-    return sources;
+  Future<List<SourceChannel>> fetchAvailableChannels() {
+    return fetchAvailableSourcesFromTdlib(
+      send: _send,
+      myUserId: _authState.user?.id,
+    );
   }
 
   @override
@@ -906,13 +810,15 @@ class TdlibTelegramGateway implements TelegramGateway {
     if (uploadedFileId != null && uploadedFileId > 0) {
       _sessionFileIds[(chatId, committedMsgId)] = uploadedFileId;
     }
+    final dateSec = (committed['date'] as num?)?.toInt() ?? 0;
     return TelegramDiscoveredFile(
       chatId: chatId,
       messageId: committedMsgId,
       name: fileName,
       mimeType: doc?['mime_type'] as String? ?? 'application/octet-stream',
       sizeBytes: totalBytes,
-      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      createdAtMs:
+          dateSec > 0 ? dateSec * 1000 : DateTime.now().millisecondsSinceEpoch,
       telegramFileId: fileObj?['id']?.toString(),
       caption: caption,
     );
@@ -1336,6 +1242,7 @@ class TdlibTelegramGateway implements TelegramGateway {
     });
   }
 
+  /// Deletes backing messages from Telegram when emptying Trash (FR-4.5).
   @override
   Future<void> deleteMessages({
     required int chatId,
@@ -1348,5 +1255,22 @@ class TdlibTelegramGateway implements TelegramGateway {
       'message_ids': messageIds,
       'revoke': true,
     });
+  }
+
+  @override
+  Future<TelegramSenderInfo?> getMessageSenderInfo({
+    required int chatId,
+    required int messageId,
+  }) async {
+    try {
+      return await resolveTelegramSenderInfoFromTdlib(
+        send: _send,
+        chatId: chatId,
+        messageId: messageId,
+        myUserId: _authState.user?.id,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 }

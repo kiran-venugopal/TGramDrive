@@ -65,6 +65,11 @@ macos/Pods/
 windows/flutter/ephemeral/
 linux/flutter/ephemeral/
 
+# Vercel
+.vercel
+.vercel-flutter/
+
 # IDE
 .idea/
 *.iml
+.env*

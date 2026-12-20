@@ -1,0 +1,33 @@
+# Secrets & local environment
+.env
+.env.*
+*.session
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.keystore
+*.jks
+*.p12
+*.pem
+*.key
+tdlib_db/
+tdlib_files/
+
+# Build & tool caches
+build/
+.dart_tool/
+.vercel-flutter/
+coverage/
+
+# Non-web targets & local IDE/docs
+android/
+ios/
+macos/
+linux/
+windows/
+docs/
+.idea/
+.git/
+*.iml

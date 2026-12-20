@@ -228,9 +228,15 @@ class _UploadDestinationDialogState extends State<UploadDestinationDialog> {
                         child: Row(
                           children: [
                             Icon(
-                              ch.sourceType == SourceType.savedMessages
-                                  ? Icons.inbox_rounded
-                                  : Icons.folder_shared_rounded,
+                              switch (ch.sourceType) {
+                                SourceType.savedMessages => Icons.inbox_rounded,
+                                SourceType.bot => Icons.smart_toy_rounded,
+                                SourceType.privateChat => Icons.person_rounded,
+                                SourceType.supergroup ||
+                                SourceType.group =>
+                                  Icons.groups_rounded,
+                                SourceType.channel => Icons.folder_shared_rounded,
+                              },
                               size: 18,
                               color: TGramColors.brandBlue,
                             ),
@@ -360,7 +366,7 @@ class _UploadDestinationDialogState extends State<UploadDestinationDialog> {
                         ),
                       ),
                       style: FilledButton.styleFrom(
-                        backgroundColor: TGramColors.darkPrimary,
+                        backgroundColor: TGramColors.brandSky,
                         foregroundColor: Colors.white,
                         shape: const StadiumBorder(),
                       ),
@@ -549,7 +555,7 @@ class _UploadDestinationDialogState extends State<UploadDestinationDialog> {
               FilledButton(
                 onPressed: _handleCreateFolder,
                 style: FilledButton.styleFrom(
-                  backgroundColor: TGramColors.darkPrimary,
+                  backgroundColor: TGramColors.brandSky,
                   foregroundColor: Colors.white,
                 ),
                 child: const Text('Create'),

@@ -42,7 +42,7 @@ class BiometricLockScreen extends ConsumerWidget {
                       .read(settingsProvider.notifier)
                       .unlockWithBiometrics(),
                   style: FilledButton.styleFrom(
-                    backgroundColor: TGramColors.darkPrimary,
+                    backgroundColor: TGramColors.brandSky,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: const StadiumBorder(),

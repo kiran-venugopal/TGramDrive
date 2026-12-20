@@ -73,8 +73,8 @@ class _WebHtmlMediaPlayerState extends State<_WebHtmlMediaPlayer> {
         media.style
           ..width = '100%'
           ..height = widget.isVideo ? '100%' : '54px'
-          ..borderRadius = '12px'
-          ..backgroundColor = '#0E1014'
+          ..borderRadius = '16px'
+          ..backgroundColor = '#0B0E15'
           ..objectFit = 'contain';
         if (widget.isVideo) {
           (media as web.HTMLVideoElement).playsInline = true;
@@ -83,11 +83,10 @@ class _WebHtmlMediaPlayerState extends State<_WebHtmlMediaPlayer> {
           'error',
           ((web.Event _) {
             final err = media.error;
-            widget.onError?.call(
-              err?.message.isNotEmpty == true
-                  ? err!.message
-                  : 'Browser could not decode this media format.',
-            );
+            final detail = err?.message.isNotEmpty == true
+                ? err!.message
+                : 'This browser cannot decode this container/codec natively. Use native desktop/mobile app or Save As to play in VLC/TMPlayer.';
+            widget.onError?.call(detail);
           }).toJS,
         );
         media.src = widget.uri.toString();

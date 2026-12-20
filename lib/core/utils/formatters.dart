@@ -19,6 +19,74 @@ class Formatters {
   static const _uuid = Uuid();
   static final _random = Random.secure();
 
+  static const Set<String> videoExtensions = {
+    'mp4',
+    'm4v',
+    'mkv',
+    'avi',
+    'webm',
+    'mov',
+    'flv',
+    'f4v',
+    'ts',
+    'm2ts',
+    'mts',
+    'wmv',
+    'asf',
+    'mpg',
+    'mpeg',
+    'm2v',
+    'mpv',
+    '3gp',
+    '3g2',
+    'ogv',
+    'divx',
+    'vob',
+    'rm',
+    'rmvb',
+    'mxf',
+    'wtv',
+    'nut',
+  };
+
+  static const Set<String> audioExtensions = {
+    'mp3',
+    'flac',
+    'wav',
+    'aac',
+    'ogg',
+    'oga',
+    'm4a',
+    'opus',
+    'wma',
+    'alac',
+    'aiff',
+    'ac3',
+    'dts',
+    'mka',
+  };
+
+  static const Set<String> imageExtensions = {
+    'jpg',
+    'jpeg',
+    'png',
+    'webp',
+    'gif',
+    'heic',
+    'heif',
+    'bmp',
+    'svg',
+    'avif',
+  };
+
+  static const Set<String> spreadsheetExtensions = {
+    'xls',
+    'xlsx',
+    'csv',
+    'ods',
+    'tsv',
+  };
+
   /// Generates a time-ordered UUIDv7 string matching the PRD schema spec.
   static String newUuidV7() {
     try {
@@ -59,6 +127,21 @@ class Formatters {
     return '${formatBytes(bytesPerSec.round())}/s';
   }
 
+  static const List<String> _months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
   static String formatRelativeDate(int epochMs) {
     if (epochMs <= 0) return '—';
     final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
@@ -72,11 +155,45 @@ class Formatters {
     if (diff.inHours < 48 && now.day - dt.day == 1) {
       return 'Yesterday';
     }
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-    return '${months[dt.month - 1]} ${dt.day}, ${_two(dt.hour)}:${_two(dt.minute)}';
+    return '${_months[dt.month - 1]} ${dt.day}, ${_two(dt.hour)}:${_two(dt.minute)}';
+  }
+
+  static String formatDateGroupLabel(int epochMs) {
+    if (epochMs <= 0) return 'Unknown';
+    final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(dt.year, dt.month, dt.day);
+    final dayDiff = today.difference(target).inDays;
+    if (dayDiff == 0) return 'Today';
+    if (dayDiff == 1) return 'Yesterday';
+    if (dt.year == now.year) {
+      return '${_months[dt.month - 1]} ${dt.day}';
+    }
+    return '${_months[dt.month - 1]} ${dt.day}, ${dt.year}';
+  }
+
+  static String formatShortDate(int epochMs) {
+    if (epochMs <= 0) return '—';
+    final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
+    return '${_months[dt.month - 1]} ${dt.day}, ${dt.year}';
+  }
+
+  static String formatTimeOnly(int epochMs) {
+    if (epochMs <= 0) return '—';
+    final dt = DateTime.fromMillisecondsSinceEpoch(epochMs);
+    return '${_two(dt.hour)}:${_two(dt.minute)}';
+  }
+
+  static String formatDuration(Duration d) {
+    if (d <= Duration.zero) return '0:00';
+    final hours = d.inHours;
+    final mins = d.inMinutes.remainder(60);
+    final secs = d.inSeconds.remainder(60);
+    if (hours > 0) {
+      return '$hours:${_two(mins)}:${_two(secs)}';
+    }
+    return '$mins:${_two(secs)}';
   }
 
   static String _two(int v) => v.toString().padLeft(2, '0');
@@ -87,21 +204,31 @@ class Formatters {
     return name.substring(dot + 1).toLowerCase();
   }
 
-  static FileCategory categorize(String name, String? mimeType, {bool isFolder = false}) {
+  static bool isSpreadsheet(String name) =>
+      spreadsheetExtensions.contains(extensionOf(name));
+
+  static FileCategory categorize(
+    String name,
+    String? mimeType, {
+    bool isFolder = false,
+  }) {
     if (isFolder) return FileCategory.folder;
     final ext = extensionOf(name);
     final mime = (mimeType ?? '').toLowerCase();
 
-    if (mime.startsWith('image/') ||
-        const {'jpg', 'jpeg', 'png', 'webp', 'gif', 'heic', 'bmp', 'svg'}.contains(ext)) {
+    if (mime.startsWith('image/') || imageExtensions.contains(ext)) {
       return FileCategory.image;
     }
     if (mime.startsWith('video/') ||
-        const {'mp4', 'mov', 'mkv', 'webm', 'avi', 'm4v'}.contains(ext)) {
+        videoExtensions.contains(ext) ||
+        mime == 'application/x-matroska' ||
+        mime == 'application/vnd.rn-realmedia' ||
+        mime == 'application/vnd.rn-realmedia-vbr' ||
+        mime == 'application/mxf' ||
+        mime == 'application/x-mpegurl') {
       return FileCategory.video;
     }
-    if (mime.startsWith('audio/') ||
-        const {'mp3', 'flac', 'wav', 'aac', 'ogg', 'm4a', 'opus'}.contains(ext)) {
+    if (mime.startsWith('audio/') || audioExtensions.contains(ext)) {
       return FileCategory.audio;
     }
     if (const {'zip', 'rar', '7z', 'tar', 'gz', 'bz2', 'xz'}.contains(ext) ||
@@ -111,19 +238,119 @@ class Formatters {
       return FileCategory.archive;
     }
     if (const {
-      'md', 'json', 'txt', 'csv', 'py', 'js', 'ts', 'tsx', 'jsx',
-      'rs', 'dart', 'yaml', 'yml', 'xml', 'html', 'css', 'sql', 'sh', 'toml'
+      'md',
+      'json',
+      'txt',
+      'py',
+      'js',
+      'ts',
+      'tsx',
+      'jsx',
+      'rs',
+      'dart',
+      'yaml',
+      'yml',
+      'xml',
+      'html',
+      'css',
+      'sql',
+      'sh',
+      'toml',
     }.contains(ext)) {
       return FileCategory.code;
     }
-    if (const {'iso', 'dmg', 'exe', 'msi', 'apk', 'appimage', 'deb', 'rpm'}.contains(ext)) {
+    if (const {'iso', 'dmg', 'exe', 'msi', 'apk', 'appimage', 'deb', 'rpm'}
+        .contains(ext)) {
       return FileCategory.executable;
     }
     if (mime.contains('pdf') ||
-        const {'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'rtf', 'odt'}.contains(ext)) {
+        const {
+          'pdf',
+          'doc',
+          'docx',
+          'xls',
+          'xlsx',
+          'csv',
+          'tsv',
+          'ods',
+          'ppt',
+          'pptx',
+          'rtf',
+          'odt',
+        }.contains(ext)) {
       return FileCategory.document;
     }
     return FileCategory.other;
+  }
+
+  /// Resolves an accurate container MIME type for media streaming (native & Web).
+  /// Telegram frequently sends video documents with `application/octet-stream`.
+  static String resolveMediaMimeType(String fileName, String? storedMimeType) {
+    final ext = extensionOf(fileName);
+    switch (ext) {
+      case 'mp4':
+      case 'm4v':
+        return 'video/mp4';
+      case 'webm':
+        return 'video/webm';
+      case 'mov':
+        return 'video/quicktime';
+      case 'mkv':
+        return 'video/x-matroska';
+      case 'avi':
+      case 'divx':
+        return 'video/x-msvideo';
+      case 'flv':
+      case 'f4v':
+        return 'video/x-flv';
+      case 'ts':
+      case 'm2ts':
+      case 'mts':
+        return 'video/mp2t';
+      case 'wmv':
+      case 'asf':
+        return 'video/x-ms-wmv';
+      case 'mpg':
+      case 'mpeg':
+      case 'm2v':
+      case 'vob':
+        return 'video/mpeg';
+      case '3gp':
+        return 'video/3gpp';
+      case '3g2':
+        return 'video/3gpp2';
+      case 'ogv':
+        return 'video/ogg';
+      case 'rm':
+      case 'rmvb':
+        return 'application/vnd.rn-realmedia-vbr';
+      case 'mxf':
+        return 'application/mxf';
+      case 'mp3':
+        return 'audio/mpeg';
+      case 'm4a':
+      case 'aac':
+        return 'audio/mp4';
+      case 'ogg':
+      case 'oga':
+      case 'opus':
+        return 'audio/ogg';
+      case 'wav':
+        return 'audio/wav';
+      case 'flac':
+        return 'audio/flac';
+      case 'wma':
+        return 'audio/x-ms-wma';
+      case 'mka':
+        return 'audio/x-matroska';
+      case 'ac3':
+        return 'audio/ac3';
+    }
+    final m = storedMimeType?.trim();
+    if (m != null && m.isNotEmpty && m != 'application/octet-stream') {
+      return m;
+    }
+    return 'application/octet-stream';
   }
 
   static String shortSha(String? sha256) {

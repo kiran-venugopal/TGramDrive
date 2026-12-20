@@ -69,6 +69,11 @@ class FsNode {
   FileCategory get category =>
       Formatters.categorize(name, mimeType, isFolder: isFolder);
 
+  /// Effective display timestamp: actual Telegram upload time (`createdAt`)
+  /// for files, or last modified time (`updatedAt`) for virtual folders.
+  int get displayTimestampMs =>
+      isFolder ? updatedAt : (createdAt > 0 ? createdAt : updatedAt);
+
   bool get isCachedLocally => localCachedPath != null;
 
   FsNode copyWith({
@@ -121,8 +126,10 @@ class FsNode {
 }
 
 enum VirtualNavSection {
+  media,
   allFiles,
   myFolders,
+  search,
   sources,
   starred,
   recent,

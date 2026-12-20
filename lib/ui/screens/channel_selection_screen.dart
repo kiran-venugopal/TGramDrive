@@ -61,7 +61,11 @@ class _ChannelSelectionScreenState
         _selectedIds.addAll(mountedIds);
       } else {
         for (final ch in fetched) {
-          if (ch.sourceType == SourceType.savedMessages || ch.canPost) {
+          final isGroupOrChannel = ch.sourceType == SourceType.channel ||
+              ch.sourceType == SourceType.supergroup ||
+              ch.sourceType == SourceType.group;
+          if (ch.sourceType == SourceType.savedMessages ||
+              (isGroupOrChannel && ch.canPost)) {
             _selectedIds.add(ch.chatId);
           }
         }
@@ -117,7 +121,8 @@ class _ChannelSelectionScreenState
   Future<void> _finishOnboarding({required bool enableCloudSync}) async {
     if (_selectedIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Select at least one source channel.')),
+        const SnackBar(
+            content: Text('Select at least one Telegram chat or source.')),
       );
       return;
     }
@@ -132,7 +137,8 @@ class _ChannelSelectionScreenState
   Future<void> _openMobileSyncSheet() async {
     if (_selectedIds.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Select at least one source channel.')),
+        const SnackBar(
+            content: Text('Select at least one Telegram chat or source.')),
       );
       return;
     }
@@ -417,7 +423,7 @@ class _ChannelSelectionScreenState
                               ? null
                               : _saveSettingsEdit,
                           style: FilledButton.styleFrom(
-                            backgroundColor: TGramColors.darkPrimary,
+                            backgroundColor: TGramColors.brandSky,
                             foregroundColor: Colors.white,
                             padding: const EdgeInsets.symmetric(vertical: 15),
                             shape: const StadiumBorder(),
@@ -426,7 +432,7 @@ class _ChannelSelectionScreenState
                           label: Text(
                             _saving
                                 ? 'Saving...'
-                                : 'Mount ${_selectedIds.length} channels',
+                                : 'Mount ${_selectedIds.length} sources',
                           ),
                         )
                       else
@@ -517,7 +523,7 @@ class _ChannelSelectionScreenState
                             ? _saveSettingsEdit
                             : _openMobileSyncSheet),
                     style: FilledButton.styleFrom(
-                      backgroundColor: TGramColors.darkPrimary,
+                      backgroundColor: TGramColors.brandSky,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 20,
@@ -561,12 +567,12 @@ class _ChannelSelectionScreenState
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'Mount source channels',
+          'Mount Telegram sources',
           style: Theme.of(context).textTheme.headlineMedium,
         ),
         const SizedBox(height: 4),
         Text(
-          'Choose which Telegram chats appear as virtual folders or data sources in TGramDrive.',
+          'Choose any Telegram chats — Saved Messages, channels, groups, users, or bots — to mount in TGramDrive.',
           style: Theme.of(context)
               .textTheme
               .bodyMedium
@@ -722,7 +728,7 @@ class _ChannelSelectionScreenState
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  'No matching channels',
+                  'No matching sources',
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 4),
@@ -764,7 +770,9 @@ class _ChannelSelectionScreenState
       SourceType.savedMessages => Icons.inbox_rounded,
       SourceType.channel =>
         ch.canPost ? Icons.folder_shared_rounded : Icons.campaign_rounded,
-      SourceType.supergroup => Icons.groups_rounded,
+      SourceType.supergroup || SourceType.group => Icons.groups_rounded,
+      SourceType.privateChat => Icons.person_rounded,
+      SourceType.bot => Icons.smart_toy_rounded,
     };
 
     return CheckboxListTile(
@@ -782,7 +790,7 @@ class _ChannelSelectionScreenState
       tileColor: selected && ch.sourceType == SourceType.savedMessages
           ? p.surfaceVariant
           : null,
-      activeColor: TGramColors.darkPrimary,
+      activeColor: TGramColors.brandSky,
       secondary: Container(
         width: 38,
         height: 38,
@@ -813,6 +821,11 @@ class _ChannelSelectionScreenState
           spacing: 8,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
+            MonoBadge(
+              text: ch.sourceType.label,
+              backgroundColor: p.surfaceContainerHighest,
+              textColor: p.onSurfaceVariant,
+            ),
             MonoBadge(
               text: ch.permissionBadge,
               backgroundColor: ch.canPost

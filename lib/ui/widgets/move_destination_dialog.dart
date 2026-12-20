@@ -104,7 +104,7 @@ class _MoveDestinationDialogState extends State<MoveDestinationDialog> {
                     onPressed: () =>
                         Navigator.of(context).pop(_selectedFolderId ?? '__ROOT__'),
                     style: FilledButton.styleFrom(
-                      backgroundColor: TGramColors.darkPrimary,
+                      backgroundColor: TGramColors.brandSky,
                       foregroundColor: Colors.white,
                       shape: const StadiumBorder(),
                     ),

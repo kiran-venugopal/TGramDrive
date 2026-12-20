@@ -70,7 +70,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             children: [
               CircleAvatar(
                 radius: 24,
-                backgroundColor: TGramColors.darkPrimary,
+                backgroundColor: TGramColors.brandSky,
                 foregroundColor: Colors.white,
                 child: Text(user?.initials ?? 'TG'),
               ),
@@ -406,7 +406,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         color: selected ? Colors.white : p.onSurfaceVariant,
       ),
       label: Text(label),
-      selectedColor: TGramColors.darkPrimary,
+      selectedColor: TGramColors.brandSky,
       labelStyle: TextStyle(
         color: selected ? Colors.white : Theme.of(context).colorScheme.onSurface,
       ),

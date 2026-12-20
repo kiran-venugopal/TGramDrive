@@ -166,6 +166,24 @@ class DemoTelegramGateway implements TelegramGateway {
         memberCount: 42,
         fileCountHint: 0,
       ),
+      SourceChannel(
+        chatId: 881002,
+        accessHash: 881002,
+        title: 'Jordan Lee',
+        sourceType: SourceType.privateChat,
+        canPost: true,
+        canDelete: true,
+        fileCountHint: 1,
+      ),
+      SourceChannel(
+        chatId: 991003,
+        accessHash: 991003,
+        title: 'FileConverterBot',
+        sourceType: SourceType.bot,
+        canPost: true,
+        canDelete: true,
+        fileCountHint: 2,
+      ),
     ];
   }
 
@@ -458,5 +476,18 @@ class DemoTelegramGateway implements TelegramGateway {
     for (final mid in messageIds) {
       _virtualBlobs.remove('$chatId:$mid');
     }
+  }
+
+  @override
+  Future<TelegramSenderInfo?> getMessageSenderInfo({
+    required int chatId,
+    required int messageId,
+  }) async {
+    final fullName = '${_demoUser.firstName} ${_demoUser.lastName}'.trim();
+    return TelegramSenderInfo(
+      displayName: fullName,
+      username: _demoUser.username,
+      chatTitle: chatId == _demoUser.id ? 'Saved Messages' : 'Demo Channel',
+    );
   }
 }

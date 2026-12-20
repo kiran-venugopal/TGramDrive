@@ -5,10 +5,20 @@ import 'tgram_colors.dart';
 class TGramTypography {
   TGramTypography._();
 
-  static TextTheme buildTextTheme(TextTheme base, Color onSurface, Color onVariant) {
-    TextStyle inter(double size, FontWeight weight, double height, double letterSpacing, Color color) {
+  static TextTheme buildTextTheme(
+    TextTheme base,
+    Color onSurface,
+    Color onVariant,
+  ) {
+    TextStyle sans(
+      double size,
+      FontWeight weight,
+      double height,
+      double letterSpacing,
+      Color color,
+    ) {
       try {
-        return GoogleFonts.inter(
+        return GoogleFonts.googleSansFlex(
           fontSize: size,
           fontWeight: weight,
           height: height / size,
@@ -17,7 +27,7 @@ class TGramTypography {
         );
       } catch (_) {
         return TextStyle(
-          fontFamily: 'Inter',
+          fontFamily: 'Google Sans Flex',
           fontSize: size,
           fontWeight: weight,
           height: height / size,
@@ -28,30 +38,31 @@ class TGramTypography {
     }
 
     return base.copyWith(
-      displayLarge: inter(40, FontWeight.w700, 46, -0.75, onSurface),
-      displayMedium: inter(28, FontWeight.w700, 34, -0.5, onSurface),
-      headlineLarge: inter(34, FontWeight.w700, 40, -0.5, onSurface),
-      headlineMedium: inter(22, FontWeight.w700, 28, -0.3, onSurface),
-      headlineSmall: inter(18, FontWeight.w700, 24, -0.2, onSurface),
-      titleMedium: inter(15, FontWeight.w600, 20, 0, onSurface),
-      titleSmall: inter(14, FontWeight.w600, 20, 0, onSurface),
-      bodyLarge: inter(16, FontWeight.w400, 24, 0, onSurface),
-      bodyMedium: inter(14, FontWeight.w400, 20, 0, onSurface),
-      bodySmall: inter(12, FontWeight.w400, 16, 0.1, onVariant),
-      labelLarge: inter(14, FontWeight.w600, 20, 0.1, onSurface),
-      labelMedium: inter(12, FontWeight.w600, 16, 0.2, onSurface),
-      labelSmall: inter(12, FontWeight.w600, 16, 0.2, onVariant),
+      displayLarge: sans(40, FontWeight.w700, 44, -0.5, onSurface),
+      displayMedium: sans(28, FontWeight.w700, 34, -0.25, onSurface),
+      headlineLarge: sans(24, FontWeight.w700, 30, -0.2, onSurface),
+      headlineMedium: sans(20, FontWeight.w600, 26, -0.1, onSurface),
+      headlineSmall: sans(18, FontWeight.w600, 24, 0, onSurface),
+      titleLarge: sans(18, FontWeight.w600, 24, 0, onSurface),
+      titleMedium: sans(16, FontWeight.w600, 22, 0, onSurface),
+      titleSmall: sans(14, FontWeight.w600, 20, 0, onSurface),
+      bodyLarge: sans(15, FontWeight.w400, 22, 0, onSurface),
+      bodyMedium: sans(14, FontWeight.w400, 20, 0, onSurface),
+      bodySmall: sans(12, FontWeight.w400, 16, 0.1, onVariant),
+      labelLarge: sans(14, FontWeight.w600, 18, 0.1, onSurface),
+      labelMedium: sans(12, FontWeight.w500, 16, 0.2, onSurface),
+      labelSmall: sans(12, FontWeight.w500, 14, 0.2, onVariant),
     );
   }
 
   static TextStyle mono({
     double fontSize = 12,
-    FontWeight fontWeight = FontWeight.w400,
+    FontWeight fontWeight = FontWeight.w500,
     Color? color,
   }) {
     const features = [FontFeature.tabularFigures()];
     try {
-      return GoogleFonts.jetBrainsMono(
+      return GoogleFonts.splineSansMono(
         fontSize: fontSize,
         fontWeight: fontWeight,
         height: (fontSize + 4) / fontSize,
@@ -59,7 +70,7 @@ class TGramTypography {
       ).copyWith(fontFeatures: features);
     } catch (_) {
       return TextStyle(
-        fontFamily: 'JetBrains Mono',
+        fontFamily: 'Spline Sans Mono',
         fontSize: fontSize,
         fontWeight: fontWeight,
         height: (fontSize + 4) / fontSize,
@@ -82,6 +93,11 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
     required this.outlineVariant,
     required this.onSurfaceVariant,
     required this.brandBlue,
+    required this.primary,
+    required this.onPrimary,
+    required this.primaryContainer,
+    required this.onPrimaryContainer,
+    required this.tertiary,
     required this.secondaryContainer,
     required this.onSecondaryContainer,
     required this.successContainer,
@@ -100,6 +116,11 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
   final Color outlineVariant;
   final Color onSurfaceVariant;
   final Color brandBlue;
+  final Color primary;
+  final Color onPrimary;
+  final Color primaryContainer;
+  final Color onPrimaryContainer;
+  final Color tertiary;
   final Color secondaryContainer;
   final Color onSecondaryContainer;
   final Color successContainer;
@@ -117,7 +138,12 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
     surfaceVariant: TGramColors.darkSurfaceVariant,
     outlineVariant: TGramColors.darkOutlineVariant,
     onSurfaceVariant: TGramColors.darkOnSurfaceVariant,
-    brandBlue: TGramColors.brandBlue,
+    brandBlue: TGramColors.brandSky,
+    primary: TGramColors.darkPrimary,
+    onPrimary: TGramColors.darkOnPrimary,
+    primaryContainer: TGramColors.darkPrimaryContainer,
+    onPrimaryContainer: TGramColors.darkOnPrimaryContainer,
+    tertiary: TGramColors.darkTertiary,
     secondaryContainer: TGramColors.darkSecondaryContainer,
     onSecondaryContainer: TGramColors.darkOnSecondaryContainer,
     successContainer: TGramColors.successContainer,
@@ -132,11 +158,16 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
     surfaceContainerLow: TGramColors.amoledSurfaceLow,
     surfaceContainer: TGramColors.amoledSurfaceContainer,
     surfaceContainerHigh: TGramColors.amoledSurfaceHigh,
-    surfaceContainerHighest: Color(0xFF262B36),
+    surfaceContainerHighest: Color(0xFF232833),
     surfaceVariant: Color(0xFF1A202C),
-    outlineVariant: Color(0xFF232730),
+    outlineVariant: Color(0xFF262B35),
     onSurfaceVariant: TGramColors.darkOnSurfaceVariant,
-    brandBlue: TGramColors.brandBlue,
+    brandBlue: TGramColors.brandSky,
+    primary: TGramColors.darkPrimary,
+    onPrimary: TGramColors.darkOnPrimary,
+    primaryContainer: TGramColors.darkPrimaryContainer,
+    onPrimaryContainer: TGramColors.darkOnPrimaryContainer,
+    tertiary: TGramColors.darkTertiary,
     secondaryContainer: TGramColors.darkSecondaryContainer,
     onSecondaryContainer: TGramColors.darkOnSecondaryContainer,
     successContainer: TGramColors.successContainer,
@@ -146,7 +177,7 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
   );
 
   static const light = TGramPalette(
-    surfaceDim: Color(0xFFD9D9E0),
+    surfaceDim: TGramColors.lightSurfaceDim,
     surfaceContainerLowest: TGramColors.lightSurfaceContainerLowest,
     surfaceContainerLow: TGramColors.lightSurfaceContainerLow,
     surfaceContainer: TGramColors.lightSurfaceContainer,
@@ -155,7 +186,12 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
     surfaceVariant: TGramColors.lightSurfaceVariant,
     outlineVariant: TGramColors.lightOutlineVariant,
     onSurfaceVariant: TGramColors.lightOnSurfaceVariant,
-    brandBlue: TGramColors.lightPrimary,
+    brandBlue: TGramColors.brandSky,
+    primary: TGramColors.lightPrimary,
+    onPrimary: TGramColors.lightOnPrimary,
+    primaryContainer: TGramColors.lightPrimaryContainer,
+    onPrimaryContainer: TGramColors.lightOnPrimaryContainer,
+    tertiary: TGramColors.lightTertiary,
     secondaryContainer: TGramColors.lightSecondaryContainer,
     onSecondaryContainer: TGramColors.lightOnSecondaryContainer,
     successContainer: Color(0xFFDCFCE7),
@@ -176,6 +212,11 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
     Color? outlineVariant,
     Color? onSurfaceVariant,
     Color? brandBlue,
+    Color? primary,
+    Color? onPrimary,
+    Color? primaryContainer,
+    Color? onPrimaryContainer,
+    Color? tertiary,
     Color? secondaryContainer,
     Color? onSecondaryContainer,
     Color? successContainer,
@@ -185,15 +226,22 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
   }) {
     return TGramPalette(
       surfaceDim: surfaceDim ?? this.surfaceDim,
-      surfaceContainerLowest: surfaceContainerLowest ?? this.surfaceContainerLowest,
+      surfaceContainerLowest:
+          surfaceContainerLowest ?? this.surfaceContainerLowest,
       surfaceContainerLow: surfaceContainerLow ?? this.surfaceContainerLow,
       surfaceContainer: surfaceContainer ?? this.surfaceContainer,
       surfaceContainerHigh: surfaceContainerHigh ?? this.surfaceContainerHigh,
-      surfaceContainerHighest: surfaceContainerHighest ?? this.surfaceContainerHighest,
+      surfaceContainerHighest:
+          surfaceContainerHighest ?? this.surfaceContainerHighest,
       surfaceVariant: surfaceVariant ?? this.surfaceVariant,
       outlineVariant: outlineVariant ?? this.outlineVariant,
       onSurfaceVariant: onSurfaceVariant ?? this.onSurfaceVariant,
       brandBlue: brandBlue ?? this.brandBlue,
+      primary: primary ?? this.primary,
+      onPrimary: onPrimary ?? this.onPrimary,
+      primaryContainer: primaryContainer ?? this.primaryContainer,
+      onPrimaryContainer: onPrimaryContainer ?? this.onPrimaryContainer,
+      tertiary: tertiary ?? this.tertiary,
       secondaryContainer: secondaryContainer ?? this.secondaryContainer,
       onSecondaryContainer: onSecondaryContainer ?? this.onSecondaryContainer,
       successContainer: successContainer ?? this.successContainer,
@@ -208,21 +256,40 @@ class TGramPalette extends ThemeExtension<TGramPalette> {
     if (other is! TGramPalette) return this;
     return TGramPalette(
       surfaceDim: Color.lerp(surfaceDim, other.surfaceDim, t)!,
-      surfaceContainerLowest: Color.lerp(surfaceContainerLowest, other.surfaceContainerLowest, t)!,
-      surfaceContainerLow: Color.lerp(surfaceContainerLow, other.surfaceContainerLow, t)!,
-      surfaceContainer: Color.lerp(surfaceContainer, other.surfaceContainer, t)!,
-      surfaceContainerHigh: Color.lerp(surfaceContainerHigh, other.surfaceContainerHigh, t)!,
-      surfaceContainerHighest: Color.lerp(surfaceContainerHighest, other.surfaceContainerHighest, t)!,
+      surfaceContainerLowest:
+          Color.lerp(surfaceContainerLowest, other.surfaceContainerLowest, t)!,
+      surfaceContainerLow:
+          Color.lerp(surfaceContainerLow, other.surfaceContainerLow, t)!,
+      surfaceContainer:
+          Color.lerp(surfaceContainer, other.surfaceContainer, t)!,
+      surfaceContainerHigh:
+          Color.lerp(surfaceContainerHigh, other.surfaceContainerHigh, t)!,
+      surfaceContainerHighest: Color.lerp(
+          surfaceContainerHighest, other.surfaceContainerHighest, t)!,
       surfaceVariant: Color.lerp(surfaceVariant, other.surfaceVariant, t)!,
       outlineVariant: Color.lerp(outlineVariant, other.outlineVariant, t)!,
-      onSurfaceVariant: Color.lerp(onSurfaceVariant, other.onSurfaceVariant, t)!,
+      onSurfaceVariant:
+          Color.lerp(onSurfaceVariant, other.onSurfaceVariant, t)!,
       brandBlue: Color.lerp(brandBlue, other.brandBlue, t)!,
-      secondaryContainer: Color.lerp(secondaryContainer, other.secondaryContainer, t)!,
-      onSecondaryContainer: Color.lerp(onSecondaryContainer, other.onSecondaryContainer, t)!,
-      successContainer: Color.lerp(successContainer, other.successContainer, t)!,
-      onSuccessContainer: Color.lerp(onSuccessContainer, other.onSuccessContainer, t)!,
-      warningContainer: Color.lerp(warningContainer, other.warningContainer, t)!,
-      onWarningContainer: Color.lerp(onWarningContainer, other.onWarningContainer, t)!,
+      primary: Color.lerp(primary, other.primary, t)!,
+      onPrimary: Color.lerp(onPrimary, other.onPrimary, t)!,
+      primaryContainer:
+          Color.lerp(primaryContainer, other.primaryContainer, t)!,
+      onPrimaryContainer:
+          Color.lerp(onPrimaryContainer, other.onPrimaryContainer, t)!,
+      tertiary: Color.lerp(tertiary, other.tertiary, t)!,
+      secondaryContainer:
+          Color.lerp(secondaryContainer, other.secondaryContainer, t)!,
+      onSecondaryContainer:
+          Color.lerp(onSecondaryContainer, other.onSecondaryContainer, t)!,
+      successContainer:
+          Color.lerp(successContainer, other.successContainer, t)!,
+      onSuccessContainer:
+          Color.lerp(onSuccessContainer, other.onSuccessContainer, t)!,
+      warningContainer:
+          Color.lerp(warningContainer, other.warningContainer, t)!,
+      onWarningContainer:
+          Color.lerp(onWarningContainer, other.onWarningContainer, t)!,
     );
   }
 }
@@ -237,13 +304,14 @@ class TGramTheme {
 
   static ThemeData dark({bool amoled = false}) {
     final p = amoled ? TGramPalette.amoled : TGramPalette.darkSlate;
-    final bg = amoled ? TGramColors.amoledBackground : TGramColors.darkBackground;
+    final bg =
+        amoled ? TGramColors.amoledBackground : TGramColors.darkBackground;
     final base = ThemeData.dark(useMaterial3: true);
     return base.copyWith(
       brightness: Brightness.dark,
       scaffoldBackgroundColor: bg,
       canvasColor: p.surfaceContainerLow,
-      dividerColor: p.outlineVariant,
+      dividerColor: p.outlineVariant.withValues(alpha: 0.5),
       colorScheme: ColorScheme.dark(
         primary: TGramColors.darkPrimary,
         onPrimary: TGramColors.darkOnPrimary,
@@ -255,6 +323,8 @@ class TGramTheme {
         onSecondaryContainer: TGramColors.darkOnSecondaryContainer,
         tertiary: TGramColors.darkTertiary,
         onTertiary: TGramColors.darkOnTertiary,
+        tertiaryContainer: TGramColors.darkTertiaryContainer,
+        onTertiaryContainer: TGramColors.darkOnTertiaryContainer,
         error: TGramColors.darkError,
         onError: TGramColors.darkOnError,
         errorContainer: TGramColors.darkErrorContainer,
@@ -272,18 +342,18 @@ class TGramTheme {
         p.onSurfaceVariant,
       ),
       cardTheme: CardThemeData(
-        color: p.surfaceContainer,
+        color: p.surfaceContainerLow,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: p.outlineVariant),
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: p.outlineVariant.withValues(alpha: 0.55)),
         ),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: p.surfaceContainer,
+        backgroundColor: p.surfaceContainerLow,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(color: p.outlineVariant),
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: p.outlineVariant.withValues(alpha: 0.6)),
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(
@@ -291,15 +361,18 @@ class TGramTheme {
         fillColor: p.surfaceContainerLow,
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide(color: p.outlineVariant),
+          borderSide:
+              BorderSide(color: p.outlineVariant.withValues(alpha: 0.6)),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide(color: p.outlineVariant),
+          borderSide:
+              BorderSide(color: p.outlineVariant.withValues(alpha: 0.6)),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: const BorderSide(color: TGramColors.brandBlue, width: 1.5),
+          borderSide:
+              const BorderSide(color: TGramColors.darkPrimary, width: 1.5),
         ),
       ),
       extensions: [p],
@@ -313,7 +386,7 @@ class TGramTheme {
       brightness: Brightness.light,
       scaffoldBackgroundColor: TGramColors.lightBackground,
       canvasColor: p.surfaceContainerLow,
-      dividerColor: p.outlineVariant,
+      dividerColor: p.outlineVariant.withValues(alpha: 0.4),
       colorScheme: const ColorScheme.light(
         primary: TGramColors.lightPrimary,
         onPrimary: TGramColors.lightOnPrimary,
@@ -323,6 +396,10 @@ class TGramTheme {
         onSecondary: TGramColors.lightOnSecondary,
         secondaryContainer: TGramColors.lightSecondaryContainer,
         onSecondaryContainer: TGramColors.lightOnSecondaryContainer,
+        tertiary: TGramColors.lightTertiary,
+        onTertiary: TGramColors.lightOnTertiary,
+        tertiaryContainer: TGramColors.lightTertiaryContainer,
+        onTertiaryContainer: TGramColors.lightOnTertiaryContainer,
         error: TGramColors.lightError,
         onError: TGramColors.lightOnError,
         errorContainer: TGramColors.lightErrorContainer,
@@ -340,11 +417,37 @@ class TGramTheme {
         p.onSurfaceVariant,
       ),
       cardTheme: CardThemeData(
-        color: p.surfaceContainer,
+        color: p.surfaceContainerLowest,
         elevation: 0,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: p.outlineVariant),
+          borderRadius: BorderRadius.circular(16),
+          side: BorderSide(color: p.outlineVariant.withValues(alpha: 0.45)),
+        ),
+      ),
+      dialogTheme: DialogThemeData(
+        backgroundColor: p.surfaceContainerLowest,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: p.outlineVariant.withValues(alpha: 0.5)),
+        ),
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: p.surfaceContainerLowest,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide:
+              BorderSide(color: p.outlineVariant.withValues(alpha: 0.5)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide:
+              BorderSide(color: p.outlineVariant.withValues(alpha: 0.5)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide:
+              const BorderSide(color: TGramColors.lightPrimary, width: 1.5),
         ),
       ),
       extensions: const [p],

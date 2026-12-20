@@ -62,47 +62,70 @@ class _OriginalLogoPainter extends CustomPainter {
 class TGramBrandHeader extends StatelessWidget {
   const TGramBrandHeader({
     super.key,
+    this.leading,
     this.trailing,
     this.center,
+    this.centeredBrand = false,
   });
 
+  final Widget? leading;
   final Widget? trailing;
   final Widget? center;
+  final bool centeredBrand;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final brandRow = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const TGramBrandLogo(size: 28),
+        const SizedBox(width: 10),
+        Flexible(
+          child: Text(
+            'TGramDrive',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                ),
+          ),
+        ),
+      ],
+    );
+
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: BoxDecoration(
-        color: p.surfaceContainerLowest,
+        color: Theme.of(context).scaffoldBackgroundColor,
         border: Border(
-          bottom: BorderSide(color: p.outlineVariant),
+          bottom: BorderSide(color: p.outlineVariant.withValues(alpha: 0.4)),
         ),
       ),
-      child: Row(
-        children: [
-          const TGramBrandLogo(),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Text(
-              'TGramDrive',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.3,
-                  ),
+      child: centeredBrand
+          ? Row(
+              children: [
+                leading ?? const SizedBox(width: 40),
+                Expanded(child: Center(child: brandRow)),
+                trailing ?? const SizedBox(width: 40),
+              ],
+            )
+          : Row(
+              children: [
+                if (leading != null) ...[
+                  leading!,
+                  const SizedBox(width: 8),
+                ],
+                brandRow,
+                if (center != null) ...[
+                  const SizedBox(width: 24),
+                  Expanded(child: center!),
+                ] else
+                  const Spacer(),
+                ?trailing,
+              ],
             ),
-          ),
-          if (center != null) ...[
-            const SizedBox(width: 24),
-            Expanded(child: center!),
-          ] else
-            const Spacer(),
-          ?trailing,
-        ],
-      ),
     );
   }
 }

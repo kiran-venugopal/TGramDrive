@@ -61,6 +61,372 @@ class SavedIndexRemoteFile {
   final List<int> bytes;
 }
 
+class TelegramSenderInfo {
+  const TelegramSenderInfo({
+    required this.displayName,
+    this.username,
+    this.chatTitle,
+  });
+
+  final String displayName;
+  final String? username;
+  final String? chatTitle;
+
+  String get initials {
+    final parts = displayName
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return '?';
+    if (parts.length == 1) {
+      final runes = parts.first.runes.take(2).toList();
+      return String.fromCharCodes(runes).toUpperCase();
+    }
+    final first = String.fromCharCode(parts.first.runes.first);
+    final last = String.fromCharCode(parts.last.runes.first);
+    return '$first$last'.toUpperCase();
+  }
+}
+
+/// Resolves human-readable sender metadata (name, optional @username, and
+/// source chat title) from a live TDLib `message` via JSON queries.
+Future<TelegramSenderInfo?> resolveTelegramSenderInfoFromTdlib({
+  required Future<Map<String, dynamic>> Function(Map<String, dynamic>) send,
+  required int chatId,
+  required int messageId,
+  int? myUserId,
+}) async {
+  final msg = await send({
+    '@type': 'getMessage',
+    'chat_id': chatId,
+    'message_id': messageId,
+  });
+
+  String? chatTitle;
+  if (myUserId != null && chatId == myUserId) {
+    chatTitle = 'Saved Messages';
+  } else {
+    try {
+      final chat = await send({'@type': 'getChat', 'chat_id': chatId});
+      final t = (chat['title'] as String? ?? '').trim();
+      if (t.isNotEmpty) chatTitle = t;
+    } catch (_) {}
+  }
+
+  String? extractUsername(Map<String, dynamic> obj) {
+    final usernamesObj = obj['usernames'] as Map<String, dynamic>?;
+    final activeUsernames = usernamesObj?['active_usernames'] as List<dynamic>?;
+    final raw = (obj['username'] as String?) ??
+        (activeUsernames != null && activeUsernames.isNotEmpty
+            ? activeUsernames.first.toString()
+            : null);
+    if (raw == null || raw.trim().isEmpty) return null;
+    return raw.trim();
+  }
+
+  Future<TelegramSenderInfo?> resolveUser(int userId) async {
+    try {
+      final user = await send({'@type': 'getUser', 'user_id': userId});
+      final first = (user['first_name'] as String? ?? '').trim();
+      final last = (user['last_name'] as String? ?? '').trim();
+      final fullName = [first, last].where((s) => s.isNotEmpty).join(' ');
+      final username = extractUsername(user);
+      final display = fullName.isNotEmpty
+          ? fullName
+          : (username != null ? '@$username' : 'Telegram User');
+      return TelegramSenderInfo(
+        displayName: display,
+        username: username,
+        chatTitle: chatTitle,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<TelegramSenderInfo?> resolveChatSender(
+    int senderChatId, {
+    String? authorSignature,
+  }) async {
+    try {
+      final chat = await send({'@type': 'getChat', 'chat_id': senderChatId});
+      final title = (chat['title'] as String? ?? '').trim();
+      String? username;
+      final typeObj = chat['type'] as Map<String, dynamic>?;
+      if (typeObj?['@type'] == 'chatTypeSupergroup') {
+        final sgId = (typeObj?['supergroup_id'] as num?)?.toInt();
+        if (sgId != null) {
+          try {
+            final sg = await send({
+              '@type': 'getSupergroup',
+              'supergroup_id': sgId,
+            });
+            username = extractUsername(sg);
+          } catch (_) {}
+        }
+      }
+      final sig = (authorSignature ?? '').trim();
+      final display = sig.isNotEmpty
+          ? sig
+          : (title.isNotEmpty ? title : 'Channel $senderChatId');
+      return TelegramSenderInfo(
+        displayName: display,
+        username: username,
+        chatTitle: chatTitle ?? (title.isNotEmpty ? title : null),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Prefer original forward origin inside Saved Messages so forwarded files
+  // display who originally sent them instead of always showing "You".
+  final forwardInfo = msg['forward_info'] as Map<String, dynamic>?;
+  final origin = forwardInfo?['origin'] as Map<String, dynamic>?;
+  if (origin != null && myUserId != null && chatId == myUserId) {
+    final originType = origin['@type'] as String?;
+    if (originType == 'messageOriginUser') {
+      final uid = (origin['sender_user_id'] as num?)?.toInt();
+      if (uid != null) {
+        final info = await resolveUser(uid);
+        if (info != null) return info;
+      }
+    } else if (originType == 'messageOriginHiddenUser') {
+      final name = (origin['sender_name'] as String? ?? '').trim();
+      if (name.isNotEmpty) {
+        return TelegramSenderInfo(
+          displayName: name,
+          chatTitle: chatTitle,
+        );
+      }
+    } else if (originType == 'messageOriginChat') {
+      final cid = (origin['sender_chat_id'] as num?)?.toInt();
+      if (cid != null) {
+        final info = await resolveChatSender(
+          cid,
+          authorSignature: origin['author_signature'] as String?,
+        );
+        if (info != null) return info;
+      }
+    } else if (originType == 'messageOriginChannel') {
+      final cid = (origin['chat_id'] as num?)?.toInt();
+      if (cid != null) {
+        final info = await resolveChatSender(
+          cid,
+          authorSignature: origin['author_signature'] as String?,
+        );
+        if (info != null) return info;
+      }
+    }
+  }
+
+  final sender = msg['sender_id'] as Map<String, dynamic>?;
+  final senderType = sender?['@type'] as String?;
+  if (senderType == 'messageSenderUser') {
+    final uid = (sender?['user_id'] as num?)?.toInt();
+    if (uid != null) {
+      final info = await resolveUser(uid);
+      if (info != null) return info;
+    }
+  } else if (senderType == 'messageSenderChat') {
+    final cid = (sender?['chat_id'] as num?)?.toInt();
+    if (cid != null) {
+      final info = await resolveChatSender(
+        cid,
+        authorSignature: msg['author_signature'] as String?,
+      );
+      if (info != null) return info;
+    }
+  }
+
+  final authorSig = (msg['author_signature'] as String? ?? '').trim();
+  if (authorSig.isNotEmpty || chatTitle != null) {
+    return TelegramSenderInfo(
+      displayName: authorSig.isNotEmpty ? authorSig : chatTitle!,
+      chatTitle: chatTitle,
+    );
+  }
+  return null;
+}
+
+/// Fetches all mountable Telegram chats (Saved Messages, channels, supergroups,
+/// basic groups, private user chats, and bots) from TDLib.
+Future<List<SourceChannel>> fetchAvailableSourcesFromTdlib({
+  required Future<Map<String, dynamic>> Function(Map<String, dynamic>) send,
+  int? myUserId,
+}) async {
+  Future<List<int>> collectListChats(Map<String, dynamic> chatList) async {
+    for (var page = 0; page < 5; page++) {
+      try {
+        await send({
+          '@type': 'loadChats',
+          'chat_list': chatList,
+          'limit': 100,
+        });
+      } catch (_) {
+        // loadChats throws 404 when all chats in this list have been loaded
+        break;
+      }
+    }
+    try {
+      final res = await send({
+        '@type': 'getChats',
+        'chat_list': chatList,
+        'limit': 500,
+      });
+      return (res['chat_ids'] as List<dynamic>? ?? const [])
+          .map((e) => (e as num).toInt())
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  final seenIds = <int>{};
+  final chatIds = <int>[];
+  for (final listType in ['chatListMain', 'chatListArchive']) {
+    final ids = await collectListChats({'@type': listType});
+    for (final id in ids) {
+      if (seenIds.add(id)) {
+        chatIds.add(id);
+      }
+    }
+  }
+
+  final sources = <SourceChannel>[];
+  for (final chatId in chatIds) {
+    Map<String, dynamic> chat;
+    try {
+      chat = await send({'@type': 'getChat', 'chat_id': chatId});
+    } catch (_) {
+      continue;
+    }
+
+    final typeObj = chat['type'] as Map<String, dynamic>? ?? const {};
+    final chatType = typeObj['@type'] as String?;
+
+    if (myUserId != null && chatId == myUserId) {
+      sources.add(SourceChannel(
+        chatId: chatId,
+        accessHash: 0,
+        title: 'Saved Messages',
+        sourceType: SourceType.savedMessages,
+        canPost: true,
+        canDelete: true,
+      ));
+      continue;
+    }
+
+    if (chatType == 'chatTypeSupergroup') {
+      final sgId = (typeObj['supergroup_id'] as num?)?.toInt();
+      if (sgId == null) continue;
+      final isChannel = (typeObj['is_channel'] as bool?) ?? false;
+      final sg = await send({'@type': 'getSupergroup', 'supergroup_id': sgId})
+          .catchError((_) => <String, dynamic>{});
+      final status = sg['status'] as Map<String, dynamic>? ?? const {};
+      final statusType = status['@type'] as String?;
+      final isCreator = statusType == 'chatMemberStatusCreator';
+      final isAdmin = statusType == 'chatMemberStatusAdministrator';
+      final perms = chat['permissions'] as Map<String, dynamic>? ?? const {};
+      final canSendDocs = (perms['can_send_documents'] as bool?) ??
+          (perms['can_send_messages'] as bool?) ??
+          false;
+      final canPost = isChannel
+          ? (isCreator ||
+              (isAdmin && (status['can_post_messages'] as bool? ?? false)))
+          : (isCreator || isAdmin || canSendDocs);
+      final canDelete = isCreator ||
+          (isAdmin && (status['can_delete_messages'] as bool? ?? false));
+
+      sources.add(SourceChannel(
+        chatId: chatId,
+        accessHash: sgId,
+        title: chat['title'] as String? ?? 'Channel $chatId',
+        sourceType: isChannel ? SourceType.channel : SourceType.supergroup,
+        canPost: canPost,
+        canDelete: canDelete,
+        memberCount: (sg['member_count'] as num?)?.toInt() ?? 0,
+      ));
+    } else if (chatType == 'chatTypeBasicGroup') {
+      final bgId = (typeObj['basic_group_id'] as num?)?.toInt() ?? 0;
+      final bg = bgId > 0
+          ? await send({'@type': 'getBasicGroup', 'basic_group_id': bgId})
+              .catchError((_) => <String, dynamic>{})
+          : const <String, dynamic>{};
+      final perms = chat['permissions'] as Map<String, dynamic>? ?? const {};
+      final canPost = (perms['can_send_documents'] as bool?) ??
+          (perms['can_send_messages'] as bool?) ??
+          true;
+      sources.add(SourceChannel(
+        chatId: chatId,
+        accessHash: bgId,
+        title: chat['title'] as String? ?? 'Group $chatId',
+        sourceType: SourceType.group,
+        canPost: canPost,
+        canDelete: true,
+        memberCount: (bg['member_count'] as num?)?.toInt() ?? 0,
+      ));
+    } else if (chatType == 'chatTypePrivate' || chatType == 'chatTypeSecret') {
+      final userId = (typeObj['user_id'] as num?)?.toInt() ?? chatId;
+      Map<String, dynamic> user = const {};
+      try {
+        user = await send({'@type': 'getUser', 'user_id': userId});
+      } catch (_) {}
+      final userType =
+          (user['type'] as Map<String, dynamic>?)?['@type'] as String?;
+      final isBot = userType == 'userTypeBot';
+      final isDeleted = userType == 'userTypeDeleted';
+      final rawTitle = (chat['title'] as String? ?? '').trim();
+      final first = (user['first_name'] as String? ?? '').trim();
+      final last = (user['last_name'] as String? ?? '').trim();
+      final userFull = [first, last].where((s) => s.isNotEmpty).join(' ');
+      final title = rawTitle.isNotEmpty
+          ? rawTitle
+          : (userFull.isNotEmpty ? userFull : 'Chat $chatId');
+
+      final perms = chat['permissions'] as Map<String, dynamic>? ?? const {};
+      final canPost = !isDeleted &&
+          ((perms['can_send_documents'] as bool?) ??
+              (perms['can_send_messages'] as bool?) ??
+              true);
+
+      sources.add(SourceChannel(
+        chatId: chatId,
+        accessHash: userId,
+        title: title,
+        sourceType: isBot ? SourceType.bot : SourceType.privateChat,
+        canPost: canPost,
+        canDelete: true,
+      ));
+    }
+  }
+
+  // Ensure Saved Messages is always offered even if not yet in recent chats
+  if (myUserId != null && !sources.any((s) => s.chatId == myUserId)) {
+    try {
+      final savedChat = await send({
+        '@type': 'createPrivateChat',
+        'user_id': myUserId,
+        'force': false,
+      });
+      sources.insert(
+        0,
+        SourceChannel(
+          chatId: (savedChat['id'] as num).toInt(),
+          accessHash: 0,
+          title: 'Saved Messages',
+          sourceType: SourceType.savedMessages,
+          canPost: true,
+          canDelete: true,
+        ),
+      );
+    } catch (_) {}
+  }
+
+  return sources;
+}
+
 abstract class TelegramGateway {
   Stream<AuthState> get authStream;
   AuthState get currentAuth;
@@ -173,5 +539,11 @@ abstract class TelegramGateway {
   Future<void> deleteMessages({
     required int chatId,
     required List<int> messageIds,
+  });
+
+  /// Fetches live Telegram sender metadata (name, optional @username, and source chat title).
+  Future<TelegramSenderInfo?> getMessageSenderInfo({
+    required int chatId,
+    required int messageId,
   });
 }

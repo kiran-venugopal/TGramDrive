@@ -166,7 +166,7 @@ class _CreateFolderDialogState extends State<CreateFolderDialog> {
                   FilledButton.icon(
                     onPressed: _submit,
                     style: FilledButton.styleFrom(
-                      backgroundColor: TGramColors.darkPrimary,
+                      backgroundColor: TGramColors.brandSky,
                       foregroundColor: Colors.white,
                       shape: const StadiumBorder(),
                       padding: const EdgeInsets.symmetric(

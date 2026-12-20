@@ -140,10 +140,14 @@ class AppLinkTarget {
   static VirtualNavSection? _parseSection(String? raw) {
     if (raw == null || raw.isEmpty) return null;
     switch (raw.toLowerCase()) {
+      case 'media':
+        return VirtualNavSection.media;
       case 'myfolders':
       case 'my_folders':
       case 'folders':
         return VirtualNavSection.myFolders;
+      case 'search':
+        return VirtualNavSection.search;
       case 'all':
       case 'allfiles':
       case 'all_files':

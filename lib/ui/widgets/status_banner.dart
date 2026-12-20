@@ -52,7 +52,7 @@ class StatusBanner extends StatelessWidget {
             FilledButton(
               onPressed: onRestoreSync,
               style: FilledButton.styleFrom(
-                backgroundColor: TGramColors.darkPrimary,
+                backgroundColor: TGramColors.brandSky,
                 foregroundColor: Colors.white,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),

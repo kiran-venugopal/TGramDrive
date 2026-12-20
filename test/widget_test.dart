@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tgramdrive/app/app.dart';
@@ -10,7 +14,9 @@ import 'package:tgramdrive/data/models/fs_node.dart';
 import 'package:tgramdrive/data/models/source_channel.dart';
 import 'package:tgramdrive/data/models/sync_status.dart';
 import 'package:tgramdrive/data/models/transfer_task.dart';
+import 'package:tgramdrive/data/streaming/cache_manager_api.dart';
 import 'package:tgramdrive/data/sync/channel_indexer.dart';
+import 'package:tgramdrive/data/tdlib/telegram_gateway.dart';
 import 'package:tgramdrive/ui/screens/channel_selection_screen.dart';
 import 'package:tgramdrive/ui/screens/login_screen.dart';
 import 'package:tgramdrive/ui/screens/preview_screen.dart';
@@ -255,6 +261,7 @@ void main() {
     expect(find.byType(WorkspaceScreen), findsOneWidget);
     expect(find.text('Tax 2026'), findsOneWidget);
     expect(find.text('Q4_Tax_Summary.pdf'), findsOneWidget);
+    expect(find.textContaining('TRANSFERS'), findsNothing);
 
     // Also verify mobile layout without overflow
     tester.view.physicalSize = const Size(390, 844);
@@ -262,6 +269,7 @@ void main() {
     expect(find.byType(WorkspaceScreen), findsOneWidget);
     expect(find.text('Tax 2026'), findsOneWidget);
     expect(find.text('Q4_Tax_Summary.pdf'), findsOneWidget);
+    expect(find.textContaining('TRANSFERS'), findsNothing);
   });
 
   testWidgets('WorkspaceScreen virtualizes 1,000 files in list and grid views',
@@ -452,9 +460,9 @@ void main() {
   });
 
   testWidgets(
-      'WorkspaceScreen supports multi-select across folders and files in list and grid views',
+      'WorkspaceScreen opens preview on file tap, triggers bulk selection on long-press, and supports multi-select',
       (tester) async {
-    tester.view.physicalSize = const Size(360, 800);
+    tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
@@ -473,22 +481,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Tap Multi-select checklist button -> starts with 0 selected, Move/Trash hidden
-    await tester.ensureVisible(find.byIcon(Icons.checklist_rounded));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byIcon(Icons.checklist_rounded));
-    await tester.pumpAndSettle();
-    expect(find.text('0 selected'), findsOneWidget);
-    expect(find.text('Move'), findsNothing);
-    expect(find.text('Trash'), findsNothing);
-
-    // Clear and re-enter via plain single tap on a file on mobile -> 1 selected in multi-select mode
-    await tester.tap(find.byIcon(Icons.close_rounded));
-    await tester.pumpAndSettle();
+    // Tapping a file opens PreviewScreen directly
     await tester.ensureVisible(find.text('Q4_Tax_Summary.pdf'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Q4_Tax_Summary.pdf'));
-    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pumpAndSettle();
+    expect(find.byType(PreviewScreen), findsOneWidget);
+
+    // Pop back to WorkspaceScreen
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.pumpAndSettle();
+    expect(find.byType(PreviewScreen), findsNothing);
+
+    // Holding (long-press) a file triggers bulk selection view
+    await tester.ensureVisible(find.text('Q4_Tax_Summary.pdf'));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('Q4_Tax_Summary.pdf'));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     expect(find.text('Move'), findsOneWidget);
@@ -501,25 +509,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('2 selected'), findsOneWidget);
 
-    // Switch to Grid view and verify multi-select tap toggles still work
+    await tester.tap(find.text('None'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsNothing);
+
+    // Tap Multi-select checklist button -> starts with 0 selected, Move/Trash hidden
+    await tester.ensureVisible(find.byIcon(Icons.checklist_rounded));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.checklist_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('0 selected'), findsOneWidget);
+    expect(find.text('Move'), findsNothing);
+    expect(find.text('Trash'), findsNothing);
+    await tester.tap(find.byIcon(Icons.close_rounded));
+    await tester.pumpAndSettle();
+
+    // Switch to Grid view and verify long-press bulk selection works there too
     await tester.tap(find.byIcon(Icons.grid_view_rounded));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Q4_Tax_Summary.pdf'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Q4_Tax_Summary.pdf'));
-    await tester.pump(const Duration(milliseconds: 350));
+    await tester.longPress(find.text('Q4_Tax_Summary.pdf'));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
 
     // Range selection via selectRangeTo selects contiguous items cleanly
-    stubWs.selectRangeTo('file_1');
+    stubWs.selectRangeTo('folder_1');
     await tester.pumpAndSettle();
     expect(find.text('2 selected'), findsOneWidget);
 
     await tester.tap(find.text('None'));
     await tester.pumpAndSettle();
     expect(find.text('2 selected'), findsNothing);
-    expect(find.text('0 selected'), findsNothing);
 
     // Long-press on folder enters selection mode cleanly without navigating into it
     await tester.ensureVisible(find.text('Tax 2026'));
@@ -529,4 +550,451 @@ void main() {
     expect(find.text('1 selected'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      'PreviewScreen shows left/right navigation arrows only in desktop view',
+      (tester) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final siblings = [
+      FsNode(
+        id: 'f1',
+        name: 'First.txt',
+        isFolder: false,
+        mimeType: 'text/plain',
+        sizeBytes: 120,
+        createdAt: now,
+        updatedAt: now,
+      ),
+      FsNode(
+        id: 'f2',
+        name: 'Second.txt',
+        isFolder: false,
+        mimeType: 'text/plain',
+        sizeBytes: 240,
+        createdAt: now,
+        updatedAt: now,
+      ),
+      FsNode(
+        id: 'f3',
+        name: 'Third.txt',
+        isFolder: false,
+        mimeType: 'text/plain',
+        sizeBytes: 360,
+        createdAt: now,
+        updatedAt: now,
+      ),
+    ];
+
+    // Desktop view -> left/right arrows visible (when index = 1, both prev and next shown)
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureStoreProvider.overrideWithValue(SecureStore(MemorySecretStore())),
+          authProvider.overrideWith(_StubReadyAuthController.new),
+          workspaceProvider.overrideWith(_StubWorkspaceController.new),
+          settingsProvider.overrideWith(_StubSettingsController.new),
+        ],
+        child: MaterialApp(
+          theme: TGramTheme.dark(),
+          home: PreviewScreen(siblings: siblings, initialIndex: 1),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.chevron_left_rounded), findsAtLeastNWidgets(1));
+    expect(find.byIcon(Icons.chevron_right_rounded), findsAtLeastNWidgets(1));
+
+    // Mobile view -> no left/right arrow buttons in preview
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+
+    expect(find.byIcon(Icons.chevron_left_rounded), findsNothing);
+    expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
+    expect(find.text('Swipe for next file'), findsOneWidget);
+  });
+
+  testWidgets(
+      'WorkspaceScreen switches between Media, Files, and Search views and opens Speed-Dial',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureStoreProvider.overrideWithValue(SecureStore(MemorySecretStore())),
+          authProvider.overrideWith(_StubReadyAuthController.new),
+          workspaceProvider.overrideWith(_StubWorkspaceController.new),
+          settingsProvider.overrideWith(_StubSettingsController.new),
+        ],
+        child: const TGramDriveApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Switch to Media tab
+    await tester.tap(find.byKey(const ValueKey('nav_pill_media')));
+    await tester.pumpAndSettle();
+    expect(find.text('No photos or videos yet'), findsOneWidget);
+
+    // Switch to Search tab
+    await tester.tap(find.byKey(const ValueKey('nav_pill_search')));
+    await tester.pumpAndSettle();
+    expect(find.text('Results'), findsOneWidget);
+
+    // Open Add Speed-Dial Stack
+    await tester.tap(find.byKey(const ValueKey('add_fab_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Create folder'), findsOneWidget);
+    expect(find.text('Take photo or video'), findsOneWidget);
+    expect(find.text('Upload file'), findsOneWidget);
+  });
+
+  testWidgets(
+      'PreviewScreen displays Telegram sender name, handle, and source chat',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final node = FsNode(
+      id: 'sender_file_1',
+      name: 'QuarterlyDeck.txt',
+      isFolder: false,
+      mimeType: 'text/plain',
+      sizeBytes: 512,
+      sourceTitle: 'Design Squad',
+      backingMessage: const BackingMessage(
+        nodeId: 'sender_file_1',
+        chatId: -10012345,
+        messageId: 42,
+      ),
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWith(_SenderStubWorkspaceController.new),
+        ],
+        child: MaterialApp(
+          theme: TGramTheme.dark(),
+          home: PreviewScreen(siblings: [node], initialIndex: 0),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Alex Mercer'), findsOneWidget);
+    expect(find.text('@alexm'), findsOneWidget);
+    expect(find.textContaining('Design Squad'), findsOneWidget);
+    expect(find.text('AM'), findsOneWidget);
+  });
+
+  testWidgets(
+      'PreviewScreen renders images without border radius and toggles chrome on tap',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final imgNode = FsNode(
+      id: 'img_toggle_1',
+      name: 'Cat.jpg',
+      isFolder: false,
+      mimeType: 'image/jpeg',
+      sizeBytes: 2 * 1024 * 1024,
+      sourceTitle: 'Saved Messages',
+      backingMessage: const BackingMessage(
+        nodeId: 'img_toggle_1',
+        chatId: 777001,
+        messageId: 7,
+      ),
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWith(_SenderStubWorkspaceController.new),
+        ],
+        child: MaterialApp(
+          theme: TGramTheme.dark(),
+          home: PreviewScreen(siblings: [imgNode], initialIndex: 0),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Image must NOT have ClipRRect border radius or Load Original button
+    final imageFinder = find.byType(Image);
+    expect(imageFinder, findsOneWidget);
+    expect(
+      find.ancestor(of: imageFinder, matching: find.byType(ClipRRect)),
+      findsNothing,
+    );
+    expect(find.textContaining('Load Original'), findsNothing);
+
+    // Controls visible initially
+    expect(find.text('Cat.jpg'), findsOneWidget);
+    expect(find.text('Alex Mercer'), findsOneWidget);
+
+    // Tap image -> hides all controls cleanly
+    final tapTarget = find.byKey(const ValueKey('preview_image_tap_target'));
+    await tester.tap(tapTarget);
+    await tester.pumpAndSettle();
+    expect(find.text('Cat.jpg'), findsNothing);
+    expect(find.text('Alex Mercer'), findsNothing);
+    expect(imageFinder, findsOneWidget);
+
+    // Tap image again -> restores all controls
+    await tester.tap(tapTarget);
+    await tester.pumpAndSettle();
+    expect(find.text('Cat.jpg'), findsOneWidget);
+    expect(find.text('Alex Mercer'), findsOneWidget);
+  });
+
+  testWidgets(
+      'PreviewScreen shows thumbnail first and swaps to background-loaded original without Load Original button',
+      (tester) async {
+    final completer = Completer<Uint8List>();
+    _ProgressiveStubWorkspaceController.pendingOriginal = completer;
+    addTearDown(() => _ProgressiveStubWorkspaceController.pendingOriginal = null);
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final imgNode = FsNode(
+      id: 'prog_img_1',
+      name: 'Sunset.jpg',
+      isFolder: false,
+      mimeType: 'image/jpeg',
+      sizeBytes: 6 * 1024 * 1024,
+      sourceTitle: 'Saved Messages',
+      backingMessage: const BackingMessage(
+        nodeId: 'prog_img_1',
+        chatId: 777001,
+        messageId: 99,
+      ),
+      createdAt: now,
+      updatedAt: now,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          workspaceProvider.overrideWith(_ProgressiveStubWorkspaceController.new),
+        ],
+        child: MaterialApp(
+          theme: TGramTheme.dark(),
+          home: PreviewScreen(siblings: [imgNode], initialIndex: 0),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    // Thumbnail rendered immediately while original is still loading
+    final thumbImg = tester.widget<Image>(find.byType(Image));
+    expect(thumbImg.image, isA<MemoryImage>());
+    expect(find.textContaining('Load Original'), findsNothing);
+
+    // Complete background original download -> swaps automatically to original
+    final originalBytes = Uint8List.fromList([
+      ..._SenderStubWorkspaceController._png1x1,
+      0x00,
+    ]);
+    completer.complete(originalBytes);
+    await tester.pumpAndSettle();
+
+    final fullImg = tester.widget<Image>(find.byType(Image));
+    expect(fullImg.image, isA<ResizeImage>());
+    final resized = fullImg.image as ResizeImage;
+    expect((resized.imageProvider as MemoryImage).bytes, equals(originalBytes));
+    expect(find.textContaining('Load Original'), findsNothing);
+  });
+
+  testWidgets(
+      'ChannelSelectionScreen displays Users and Bots alongside Channels & Groups',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureStoreProvider
+              .overrideWithValue(SecureStore(MemorySecretStore())),
+          authProvider.overrideWith(_StubReadyAuthController.new),
+          workspaceProvider.overrideWith(_MixedSourcesWorkspaceController.new),
+          settingsProvider.overrideWith(_StubSettingsController.new),
+        ],
+        child: const MaterialApp(
+          home: ChannelSelectionScreen(isSettingsEdit: true),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Jordan Lee'), findsOneWidget);
+    expect(find.text('FileConverterBot'), findsOneWidget);
+    expect(find.text('User'), findsOneWidget);
+    expect(find.text('Bot'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Search field supports typing, Backspace deletion, and Space without shortcut interception',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureStoreProvider
+              .overrideWithValue(SecureStore(MemorySecretStore())),
+          authProvider.overrideWith(_StubReadyAuthController.new),
+          workspaceProvider.overrideWith(_StubWorkspaceController.new),
+          settingsProvider.overrideWith(_StubSettingsController.new),
+        ],
+        child: const TGramDriveApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final searchField = find.byType(TextField);
+    expect(searchField, findsOneWidget);
+    await tester.tap(searchField);
+    await tester.pumpAndSettle();
+
+    await tester.enterText(searchField, 'report');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(searchField).controller?.text, 'report');
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(searchField).controller?.text, 'repor');
+
+    await tester.enterText(searchField, 'repor test');
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(searchField).controller?.text, 'repor tes');
+  });
+}
+
+class _MixedSourcesWorkspaceController extends _OnboardingWorkspaceController {
+  @override
+  Future<List<SourceChannel>> fetchAvailableChannels() async => const [
+        SourceChannel(
+          chatId: 777001,
+          accessHash: 0,
+          title: 'Saved Messages',
+          sourceType: SourceType.savedMessages,
+          canPost: true,
+          canDelete: true,
+        ),
+        SourceChannel(
+          chatId: 881002,
+          accessHash: 881002,
+          title: 'Jordan Lee',
+          sourceType: SourceType.privateChat,
+          canPost: true,
+          canDelete: true,
+        ),
+        SourceChannel(
+          chatId: 991003,
+          accessHash: 991003,
+          title: 'FileConverterBot',
+          sourceType: SourceType.bot,
+          canPost: true,
+          canDelete: true,
+        ),
+      ];
+}
+
+class _ProgressiveFakeCacheManager implements AppCacheManager {
+  _ProgressiveFakeCacheManager(this._completer);
+  final Completer<Uint8List> _completer;
+
+  @override
+  int maxCacheBytes = 512 * 1024 * 1024;
+
+  @override
+  Future<Uint8List?> getCachedBytesIfPresent(FsNode node) async => null;
+
+  @override
+  Future<Uint8List> ensureCachedBytes(
+    FsNode node, {
+    bool pinOffline = false,
+    void Function(int downloaded, int total)? onProgress,
+  }) =>
+      _completer.future;
+
+  @override
+  Future<String?> ensureCachedPath(
+    FsNode node, {
+    bool pinOffline = false,
+    void Function(int downloaded, int total)? onProgress,
+  }) async =>
+      null;
+
+  @override
+  Future<void> evictIfNeeded() async {}
+
+  @override
+  Future<int> clearUnpinnedCache() async => 0;
+
+  @override
+  Future<({int unpinnedBytes, int pinnedBytes})> getCacheUsage() async =>
+      (unpinnedBytes: 0, pinnedBytes: 0);
+}
+
+class _ProgressiveStubWorkspaceController extends _SenderStubWorkspaceController {
+  static Completer<Uint8List>? pendingOriginal;
+
+  @override
+  AppCacheManager? get cacheManager => pendingOriginal != null
+      ? _ProgressiveFakeCacheManager(pendingOriginal!)
+      : null;
+
+  @override
+  Future<Uint8List?> loadThumbnailBytes(FsNode node) async =>
+      _SenderStubWorkspaceController._png1x1;
+}
+
+class _SenderStubWorkspaceController extends _StubWorkspaceController {
+  static final _png1x1 = Uint8List.fromList(const [
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, // PNG header
+    0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, // IHDR
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, // IDAT
+    0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, // IEND
+    0x42, 0x60, 0x82,
+  ]);
+
+  @override
+  Future<TelegramSenderInfo?> loadSenderInfo(FsNode node) async {
+    return const TelegramSenderInfo(
+      displayName: 'Alex Mercer',
+      username: 'alexm',
+      chatTitle: 'Design Squad',
+    );
+  }
+
+  @override
+  Future<Uint8List?> loadPreviewBytes(FsNode node) async => _png1x1;
 }
