@@ -190,11 +190,18 @@ flutter build windows --release --dart-define-from-file=.env
 
 ## CI & Releases (GitHub Actions)
 
-- **Continuous Integration (`.github/workflows/ci.yml`):** Runs `flutter analyze --no-fatal-infos`, `flutter test`, and a Web release build check on every push and pull request to `main`/`master`.
-- **Multi-Platform Releases (`.github/workflows/release.yml`):** Triggered on pushing a version tag (`v*`, e.g. `v1.0.0`) or manually via `workflow_dispatch`. Validates secrets, runs analyzer + tests, builds release artifacts for **Android** (split APKs, universal APK, AAB), **Web**, **Linux (x64)**, **macOS**, **iOS** (unsigned IPA), and **Windows (x64)**, generates `checksums.sha256.txt`, and publishes a GitHub Release.
-- **Repository Secrets:**
-  - **Required for Releases:** `TELEGRAM_API_ID` & `TELEGRAM_API_HASH` (injected at compile time via `--dart-define`).
-  - **Optional (Android Signing):** `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (falls back to debug signing if omitted).
+TGramDrive is distributed directly via **GitHub Releases** (not Google Play Store).
+
+- **Continuous Integration (`.github/workflows/ci.yml`):** Pins Flutter `3.50.1`, validates shell scripts, and runs `flutter analyze --no-fatal-infos`, `flutter test`, and a Web release build check on every push and pull request to `main`/`master`.
+- **Multi-Platform Releases (`.github/workflows/release.yml`):** Triggered on pushing a SemVer tag (`v*`, e.g. `v1.0.0` or `v1.0.0-beta.1`) or manually via `workflow_dispatch` (supports `draft`, `prerelease`, `allow_unsigned_android`, and `include_aab` inputs). Runs analyzer + tests, builds release artifacts for **Android** (split APKs + universal APK, optional AAB), **Web**, **Linux (x64)** (with cached/bundled `libtdjson.so`), **macOS** (with bundled `libtdjson.dylib` + OpenSSL dylibs), **iOS** (unsigned IPA), and **Windows (x64)**, generates `checksums.sha256.txt`, and publishes a GitHub Release using `.github/release.yml` categories.
+- **Repository Secrets (`Settings → Secrets and variables → Actions → Repository secrets`):**
+  - **Required for all Releases:** `TELEGRAM_API_ID` & `TELEGRAM_API_HASH` (injected at compile time via `--dart-define`).
+  - **Required for Stable Android Releases:** `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. Stable releases fail fast if these are missing so every GitHub APK shares a consistent upgradeable signature (pre-releases or manual `allow_unsigned_android=true` runs fall back to debug signing).
+- **Cutting a Release:**
+  1. Update `CHANGELOG.md` under `## [Unreleased]`.
+  2. Run `./tool/prepare_release.sh 1.0.0 --tag` (updates `pubspec.yaml`, promotes the `CHANGELOG.md` heading, commits, and creates annotated tag `v1.0.0`).
+  3. Push the commit and tag: `git push origin HEAD v1.0.0`.
+- **Android Auto-Updates (Obtainium):** Add `https://github.com/kiran-venugopal/TGramDrive` in [Obtainium](https://obtainium.imranr.dev) to track GitHub Releases directly, or use **Settings → About & Updates → Check for Updates** inside the app.
 
 ### Native TDLib (`libtdjson`) Setup
 

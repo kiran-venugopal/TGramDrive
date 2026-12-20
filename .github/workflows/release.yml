@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v1.0.0)'
+        description: 'Release tag name (e.g. v1.0.0 or v1.0.0-beta.1)'
         required: true
         type: string
       prerelease:
@@ -15,9 +15,28 @@ on:
         required: false
         default: false
         type: boolean
+      draft:
+        description: 'Create release as draft before publishing'
+        required: false
+        default: false
+        type: boolean
+      allow_unsigned_android:
+        description: 'Allow debug-signed Android APKs if keystore secrets are not set'
+        required: false
+        default: false
+        type: boolean
+      include_aab:
+        description: 'Also build Android App Bundle (.aab)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+  TDLIB_LINUX_TAG: 'v1.8.0'
 
 jobs:
   prepare:
@@ -28,6 +47,9 @@ jobs:
       build_name: ${{ steps.meta.outputs.build_name }}
       build_number: ${{ steps.meta.outputs.build_number }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
+      draft: ${{ steps.meta.outputs.draft }}
+      include_aab: ${{ steps.meta.outputs.include_aab }}
+      android_signed: ${{ steps.signing.outputs.android_signed }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -54,6 +76,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_INCLUDE_AAB: ${{ inputs.include_aab }}
           REF_NAME: ${{ github.ref_name }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
@@ -63,25 +87,68 @@ jobs:
             TAG="$REF_NAME"
           fi
 
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' must match SemVer format vMAJOR.MINOR.PATCH (optional -prerelease suffix)."
+            exit 1
+          fi
+
           RAW_VERSION="${TAG#v}"
           BUILD_NAME="${RAW_VERSION%%[-+]*}"
-          if ! [[ "$BUILD_NAME" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            BUILD_NAME="1.0.0"
-          fi
 
           IS_PRERELEASE="false"
           if [ "$INPUT_PRERELEASE" = "true" ] || [[ "$TAG" == *-* ]]; then
             IS_PRERELEASE="true"
           fi
 
+          IS_DRAFT="false"
+          if [ "$INPUT_DRAFT" = "true" ]; then
+            IS_DRAFT="true"
+          fi
+
+          INCLUDE_AAB="false"
+          if [ "$INPUT_INCLUDE_AAB" = "true" ]; then
+            INCLUDE_AAB="true"
+          fi
+
+          PUBSPEC_VERSION="$(awk -F': *' '/^version:/{print $2; exit}' pubspec.yaml | tr -d '[:space:]')"
+          PUBSPEC_NAME="${PUBSPEC_VERSION%%+*}"
+          if [ -n "$PUBSPEC_NAME" ] && [ "$PUBSPEC_NAME" != "$BUILD_NAME" ]; then
+            echo "::warning::pubspec.yaml version ($PUBSPEC_NAME) differs from tag ($BUILD_NAME). Build will use --build-name=$BUILD_NAME."
+          fi
+
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
           echo "build_number=$RUN_NUMBER" >> "$GITHUB_OUTPUT"
           echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+          echo "draft=$IS_DRAFT" >> "$GITHUB_OUTPUT"
+          echo "include_aab=$INCLUDE_AAB" >> "$GITHUB_OUTPUT"
+
+      - name: Validate Android release signing configuration
+        id: signing
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          ALLOW_UNSIGNED: ${{ inputs.allow_unsigned_android }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$STORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "android_signed=true" >> "$GITHUB_OUTPUT"
+          else
+            if [ "$IS_PRERELEASE" = "false" ] && [ "$ALLOW_UNSIGNED" != "true" ]; then
+              echo "::error::Android release keystore secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) are required for stable GitHub releases so users can upgrade APKs in-place. Set them in Repository Secrets, or use a prerelease tag (vX.Y.Z-rc.1) / allow_unsigned_android=true for test builds."
+              exit 1
+            fi
+            echo "::warning::Android keystore secrets missing; pre-release/test APKs will use debug signing."
+            echo "android_signed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -95,7 +162,7 @@ jobs:
         run: flutter test
 
   build-android:
-    name: Build Android (APK & AAB)
+    name: Build Android (APKs)
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -111,13 +178,14 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Configure optional Android release keystore
+      - name: Configure Android release keystore
         shell: bash
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -134,7 +202,7 @@ jobs:
             echo "No Android release keystore secrets provided; falling back to debug signing."
           fi
 
-      - name: Build Android APKs & App Bundle
+      - name: Build Android APKs
         shell: bash
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -142,18 +210,17 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          INCLUDE_AAB: ${{ needs.prepare.outputs.include_aab }}
         run: |
-          DART_DEFINES=()
-          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
-          fi
+          DART_DEFINES=(
+            --dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID"
+            --dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH"
+            --dart-define=APP_VERSION="$BUILD_NAME+$BUILD_NUMBER"
+          )
 
           flutter build apk --release --split-per-abi \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
           flutter build apk --release \
-            --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
-          flutter build appbundle --release \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
 
           mkdir -p release-assets
@@ -161,7 +228,12 @@ jobs:
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "release-assets/tgramdrive-${TAG}-android-arm64-v8a.apk"
           cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk "release-assets/tgramdrive-${TAG}-android-armeabi-v7a.apk"
           cp build/app/outputs/flutter-apk/app-x86_64-release.apk "release-assets/tgramdrive-${TAG}-android-x86_64.apk"
-          cp build/app/outputs/bundle/release/app-release.aab "release-assets/tgramdrive-${TAG}-android.aab"
+
+          if [ "$INCLUDE_AAB" = "true" ]; then
+            flutter build appbundle --release \
+              --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+            cp build/app/outputs/bundle/release/app-release.aab "release-assets/tgramdrive-${TAG}-android.aab"
+          fi
 
       - name: Clean up keystore files
         if: always()
@@ -184,6 +256,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -199,11 +272,11 @@ jobs:
           BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
         run: |
-          DART_DEFINES=()
-          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
-          fi
+          DART_DEFINES=(
+            --dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID"
+            --dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH"
+            --dart-define=APP_VERSION="$BUILD_NAME+$BUILD_NUMBER"
+          )
 
           flutter build web --release \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
@@ -233,11 +306,31 @@ jobs:
             clang cmake ninja-build pkg-config \
             libgtk-3-dev liblzma-dev libstdc++-12-dev \
             libsecret-1-dev libjsoncpp-dev \
-            libmpv-dev mpv libepoxy-dev
+            libmpv-dev mpv libepoxy-dev \
+            gperf libssl-dev zlib1g-dev
+
+      - name: Restore cached libtdjson.so
+        id: tdlib-cache
+        uses: actions/cache@v4
+        with:
+          path: .tdlib-cache/lib
+          key: tdlib-${{ env.TDLIB_LINUX_TAG }}-linux-x64-v1
+
+      - name: Build libtdjson.so (if cache miss)
+        if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --depth 1 --branch "${{ env.TDLIB_LINUX_TAG }}" https://github.com/tdlib/td.git /tmp/td
+          cmake -S /tmp/td -B /tmp/td/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/td/build --target tdjson -j"$(nproc)"
+          mkdir -p .tdlib-cache/lib
+          cp -a /tmp/td/build/libtdjson.so* .tdlib-cache/lib/
+          rm -rf /tmp/td
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -253,14 +346,17 @@ jobs:
           BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
         run: |
-          DART_DEFINES=()
-          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
-          fi
+          DART_DEFINES=(
+            --dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID"
+            --dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH"
+            --dart-define=APP_VERSION="$BUILD_NAME+$BUILD_NUMBER"
+          )
 
           flutter build linux --release \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
+
+          mkdir -p build/linux/x64/release/bundle/lib
+          cp -a .tdlib-cache/lib/libtdjson.so* build/linux/x64/release/bundle/lib/
 
           mkdir -p release-assets
           tar -czf "release-assets/tgramdrive-${TAG}-linux-x64.tar.gz" \
@@ -280,16 +376,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install TDLib via Homebrew
+        run: brew install tdlib
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build macOS release
+      - name: Build macOS release & bundle libtdjson
         shell: bash
         env:
           TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
@@ -298,18 +398,65 @@ jobs:
           BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
         run: |
-          DART_DEFINES=()
-          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
-          fi
+          DART_DEFINES=(
+            --dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID"
+            --dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH"
+            --dart-define=APP_VERSION="$BUILD_NAME+$BUILD_NUMBER"
+          )
 
           flutter build macos --release \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
 
+          APP_DIR="build/macos/Build/Products/Release/tgramdrive.app"
+          FRAMEWORKS_DIR="$APP_DIR/Contents/Frameworks"
+          mkdir -p "$FRAMEWORKS_DIR"
+
+          TDLIB_SRC="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$(brew --prefix tdlib)/lib/libtdjson.dylib")"
+          cp -f "$TDLIB_SRC" "$FRAMEWORKS_DIR/libtdjson.dylib"
+          chmod 755 "$FRAMEWORKS_DIR/libtdjson.dylib"
+
+          python3 - "$FRAMEWORKS_DIR" <<'PY'
+          import os, shutil, subprocess, sys
+
+          frameworks = sys.argv[1]
+          queue = [os.path.join(frameworks, 'libtdjson.dylib')]
+          seen = set()
+
+          def deps_of(path):
+            out = subprocess.check_output(['otool', '-L', path], text=True)
+            res = []
+            for line in out.splitlines()[1:]:
+              dep = line.strip().split(' ')[0]
+              if dep.startswith('/opt/homebrew/') or dep.startswith('/usr/local/'):
+                res.append(dep)
+            return res
+
+          while queue:
+            cur = queue.pop(0)
+            if cur in seen:
+              continue
+            seen.add(cur)
+            base = os.path.basename(cur)
+            subprocess.check_call(['chmod', '755', cur])
+            subprocess.check_call(['install_name_tool', '-id', f'@loader_path/{base}', cur])
+            for dep in deps_of(cur):
+              dep_base = os.path.basename(dep)
+              dst = os.path.join(frameworks, dep_base)
+              if not os.path.exists(dst):
+                shutil.copy2(os.path.realpath(dep), dst)
+              queue.append(dst)
+              subprocess.check_call(['install_name_tool', '-change', dep, f'@loader_path/{dep_base}', cur])
+          PY
+
+          otool -L "$FRAMEWORKS_DIR/libtdjson.dylib"
+          for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
+            codesign --force --sign - "$dylib"
+          done
+          codesign --force --deep --sign - "$APP_DIR"
+
           mkdir -p release-assets
           ditto -c -k --sequesterRsrc --keepParent \
-            build/macos/Build/Products/Release/tgramdrive.app \
+            "$APP_DIR" \
             "release-assets/tgramdrive-${TAG}-macos.zip"
 
       - name: Upload macOS artifacts
@@ -329,6 +476,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -344,11 +492,11 @@ jobs:
           BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
         run: |
-          DART_DEFINES=()
-          if [ -n "$TELEGRAM_API_ID" ] && [ -n "$TELEGRAM_API_HASH" ]; then
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID")
-            DART_DEFINES+=(--dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH")
-          fi
+          DART_DEFINES=(
+            --dart-define=TELEGRAM_API_ID="$TELEGRAM_API_ID"
+            --dart-define=TELEGRAM_API_HASH="$TELEGRAM_API_HASH"
+            --dart-define=APP_VERSION="$BUILD_NAME+$BUILD_NUMBER"
+          )
 
           flutter build ios --release --no-codesign \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
@@ -375,6 +523,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -390,11 +539,11 @@ jobs:
           BUILD_NAME: ${{ needs.prepare.outputs.build_name }}
           BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
         run: |
-          $dartDefines = @()
-          if ($env:TELEGRAM_API_ID -and $env:TELEGRAM_API_HASH) {
-            $dartDefines += "--dart-define=TELEGRAM_API_ID=$($env:TELEGRAM_API_ID)"
-            $dartDefines += "--dart-define=TELEGRAM_API_HASH=$($env:TELEGRAM_API_HASH)"
-          }
+          $dartDefines = @(
+            "--dart-define=TELEGRAM_API_ID=$($env:TELEGRAM_API_ID)",
+            "--dart-define=TELEGRAM_API_HASH=$($env:TELEGRAM_API_HASH)",
+            "--dart-define=APP_VERSION=$($env:BUILD_NAME)+$($env:BUILD_NUMBER)"
+          )
 
           flutter build windows --release `
             --build-name="$($env:BUILD_NAME)" `
@@ -436,11 +585,48 @@ jobs:
         working-directory: release-assets
         run: sha256sum * > checksums.sha256.txt
 
+      - name: Build release notes header
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          ANDROID_SIGNED: ${{ needs.prepare.outputs.android_signed }}
+        run: |
+          SIGNING_NOTE="Signed with the official TGramDrive release keystore."
+          if [ "$ANDROID_SIGNED" != "true" ]; then
+            SIGNING_NOTE="**Debug-signed** (pre-release/test build; uninstall any prior build with a different key before installing)."
+          fi
+
+          cat <<EOF > RELEASE_BODY.md
+          ### Downloads & Installation
+
+          | Platform | Recommended File | Notes |
+          | :--- | :--- | :--- |
+          | **Android (Modern Phones)** | \`tgramdrive-${TAG}-android-arm64-v8a.apk\` | ${SIGNING_NOTE} |
+          | **Android (Older 32-bit)** | \`tgramdrive-${TAG}-android-armeabi-v7a.apk\` | For 32-bit ARM devices |
+          | **Android (x86_64)** | \`tgramdrive-${TAG}-android-x86_64.apk\` | For x86_64 tablets/emulators |
+          | **Android (Universal)** | \`tgramdrive-${TAG}-android-universal.apk\` | Larger APK supporting all ABIs |
+          | **macOS** | \`tgramdrive-${TAG}-macos.zip\` | Bundles \`libtdjson.dylib\` (ad-hoc signed; run \`xattr -cr tgramdrive.app\` if Gatekeeper blocks first launch) |
+          | **Linux (x64)** | \`tgramdrive-${TAG}-linux-x64.tar.gz\` | Bundles \`lib/libtdjson.so\` |
+          | **Windows (x64)** | \`tgramdrive-${TAG}-windows-x64.zip\` | Requires \`tdjson.dll\` alongside \`tgramdrive.exe\` |
+          | **Web** | \`tgramdrive-${TAG}-web.zip\` / \`.tar.gz\` | Serve over HTTP/HTTPS (WASM + Service Worker) |
+          | **iOS** | \`tgramdrive-${TAG}-ios-unsigned.ipa\` | Unsigned IPA (requires self-signing & \`tdjson.framework\`) |
+
+          #### Android Auto-Updates (Obtainium)
+          Track \`https://github.com/${GITHUB_REPOSITORY}\` in [Obtainium](https://obtainium.imranr.dev) to receive automatic update notifications from GitHub Releases.
+
+          #### Verify Downloads
+          \`\`\`bash
+          sha256sum -c checksums.sha256.txt --ignore-missing
+          \`\`\`
+          EOF
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: TGramDrive ${{ needs.prepare.outputs.tag }}
+          draft: ${{ needs.prepare.outputs.draft == 'true' }}
           prerelease: ${{ needs.prepare.outputs.prerelease == 'true' }}
+          body_path: RELEASE_BODY.md
           generate_release_notes: true
           files: release-assets/*

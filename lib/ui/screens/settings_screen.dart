@@ -1,10 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/router/app_providers.dart';
 import '../../app/theme/tgram_colors.dart';
 import '../../app/theme/tgram_theme.dart';
+import '../../core/config/app_release_service.dart';
 import '../../core/platform/platform_bridge.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/models/sync_status.dart';
@@ -22,11 +24,49 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   ({int unpinnedBytes, int pinnedBytes}) _cacheUsage =
       (unpinnedBytes: 0, pinnedBytes: 0);
+  AppVersionInfo _versionInfo =
+      const AppVersionInfo(version: '1.0.0', buildNumber: '1');
+  bool _checkingUpdates = false;
+  GitHubReleaseCheckResult? _updateResult;
+  String? _updateError;
 
   @override
   void initState() {
     super.initState();
     _refreshCacheUsage();
+    _loadVersionInfo();
+  }
+
+  Future<void> _loadVersionInfo() async {
+    final info = await AppVersionInfo.load();
+    if (mounted) setState(() => _versionInfo = info);
+  }
+
+  Future<void> _checkForUpdates() async {
+    setState(() {
+      _checkingUpdates = true;
+      _updateError = null;
+    });
+    try {
+      final result = await AppReleaseService.checkLatestRelease();
+      if (!mounted) return;
+      setState(() {
+        _updateResult = result;
+        _checkingUpdates = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _updateError = 'Unable to check GitHub Releases right now.';
+        _checkingUpdates = false;
+      });
+    }
+  }
+
+  Future<void> _openExternalUrl(String url) async {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return;
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   Future<void> _refreshCacheUsage() async {
@@ -356,6 +396,148 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   icon: const Icon(Icons.cleaning_services_rounded, size: 16),
                   label: const Text('Clear Cache (Preserve Offline)'),
                 ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // About & GitHub Releases Card
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: p.surfaceContainer,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: p.outlineVariant),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'About & Updates',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Version v${_versionInfo.displayVersion} • Distributed via GitHub Releases',
+                          style: TGramTypography.mono(
+                            fontSize: 12,
+                            color: p.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              if (_updateResult != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: _updateResult!.hasUpdate
+                        ? p.secondaryContainer
+                        : p.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: p.outlineVariant),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _updateResult!.hasUpdate
+                            ? 'Update available: ${_updateResult!.latestTag}'
+                            : 'You are on the latest version (${_updateResult!.latestTag}).',
+                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      if (_updateResult!.hasUpdate) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            if (_updateResult!.recommendedAssetUrl != null)
+                              FilledButton.icon(
+                                onPressed: () => _openExternalUrl(
+                                  _updateResult!.recommendedAssetUrl!,
+                                ),
+                                icon: const Icon(
+                                  Icons.download_rounded,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  'Download ${_updateResult!.recommendedAssetName ?? ''}',
+                                ),
+                              ),
+                            OutlinedButton.icon(
+                              onPressed: () =>
+                                  _openExternalUrl(_updateResult!.releaseUrl),
+                              icon: const Icon(
+                                Icons.open_in_new_rounded,
+                                size: 16,
+                              ),
+                              label: const Text('Release Notes'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              if (_updateError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _updateError!,
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodySmall
+                      ?.copyWith(color: p.onSurfaceVariant),
+                ),
+              ],
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: _checkingUpdates ? null : _checkForUpdates,
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: p.outlineVariant),
+                      shape: const StadiumBorder(),
+                    ),
+                    icon: _checkingUpdates
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.system_update_rounded, size: 16),
+                    label: Text(
+                      _checkingUpdates ? 'Checking...' : 'Check for Updates',
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => _openExternalUrl(
+                      AppReleaseService.releasesPageUrl,
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: p.outlineVariant),
+                      shape: const StadiumBorder(),
+                    ),
+                    icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                    label: const Text('GitHub Releases'),
+                  ),
+                ],
               ),
             ],
           ),
