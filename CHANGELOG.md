@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-20
+
 ### Added
 - Automated GitHub Releases workflow with SHA-256 checksums and categorized release notes.
 - Android split APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`) and universal APK distribution via GitHub Releases.
