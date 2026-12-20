@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.2] - 2026-12-21
+
 ### Added
 - Live sync status subtitle, **Sync Now** button, and error visibility in **Settings → Sync index to Saved Messages**.
 - Detailed `AppLogger` entries for every Saved Messages sync attempt and TDLib upload/edit response.
