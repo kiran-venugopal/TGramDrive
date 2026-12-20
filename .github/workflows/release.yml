@@ -36,7 +36,7 @@ permissions:
 
 env:
   FLUTTER_VERSION: '3.50.1'
-  TDLIB_LINUX_TAG: 'v1.8.0'
+  TDLIB_LINUX_REF: 'master'
 
 jobs:
   prepare:
@@ -314,13 +314,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .tdlib-cache/lib
-          key: tdlib-${{ env.TDLIB_LINUX_TAG }}-linux-x64-v1
+          key: tdlib-${{ env.TDLIB_LINUX_REF }}-linux-x64-v2
 
       - name: Build libtdjson.so (if cache miss)
         if: steps.tdlib-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          git clone --depth 1 --branch "${{ env.TDLIB_LINUX_TAG }}" https://github.com/tdlib/td.git /tmp/td
+          git clone --depth 1 --branch "${{ env.TDLIB_LINUX_REF }}" https://github.com/tdlib/td.git /tmp/td
           cmake -S /tmp/td -B /tmp/td/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5

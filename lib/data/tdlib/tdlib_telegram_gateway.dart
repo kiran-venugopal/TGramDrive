@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 
 import '../../core/config/telegram_config.dart';
@@ -15,8 +16,100 @@ import 'tdlib_ffi.dart';
 import 'tdlib_media_selector.dart';
 import 'telegram_gateway.dart';
 
+/// Single process-wide background isolate calling TDLib's global `td_receive`.
+/// TDLib aborts (`Client.cpp:282`) if two threads call `td_receive` concurrently,
+/// so all `TdlibTelegramGateway` instances share one dispatcher keyed by `@client_id`.
+class _TdlibReceiveDispatcher {
+  static ReceivePort? _receivePort;
+  static Future<void>? _starting;
+  static String? _isolateError;
+  static final Map<int, void Function(Map<String, dynamic>)> _clients = {};
+
+  static void register(int clientId, void Function(Map<String, dynamic>) handler) {
+    _clients[clientId] = handler;
+    if (_isolateError != null) {
+      handler({
+        '@type': '_tgramdriveIsolateError',
+        'message': _isolateError,
+      });
+    }
+  }
+
+  static void unregister(int? clientId) {
+    if (clientId != null) {
+      _clients.remove(clientId);
+    }
+  }
+
+  static Future<void> ensureStarted() {
+    if (_receivePort != null) return Future.value();
+    if (_starting != null) return _starting!;
+    _starting = _start();
+    return _starting!;
+  }
+
+  static Future<void> _start() async {
+    final port = ReceivePort();
+    _receivePort = port;
+    port.listen(_onRaw);
+    await Isolate.spawn(
+      _tdlibReceiveLoop,
+      port.sendPort,
+      debugName: 'tdlib_receive_loop',
+    );
+  }
+
+  static void _onRaw(dynamic raw) {
+    if (raw is! String) return;
+    Map<String, dynamic> msg;
+    try {
+      msg = jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
+      return;
+    }
+
+    if (msg['@type'] == '_tgramdriveIsolateError') {
+      _isolateError = msg['message'] as String? ?? 'TDLib background isolate failed.';
+      for (final handler in _clients.values.toList()) {
+        handler(msg);
+      }
+      return;
+    }
+
+    final clientId = (msg['@client_id'] as num?)?.toInt();
+    if (clientId != null) {
+      _clients[clientId]?.call(msg);
+    }
+  }
+
+  static void _tdlibReceiveLoop(SendPort mainPort) {
+    try {
+      final ffi = TdlibFfi.tryLoad();
+      if (ffi == null) {
+        mainPort.send(jsonEncode({
+          '@type': '_tgramdriveIsolateError',
+          'message':
+              'Native TDLib library (libtdjson) could not be loaded in background isolate.',
+        }));
+        return;
+      }
+      while (true) {
+        final raw = ffi.receive(0.5);
+        if (raw != null && raw.isNotEmpty) {
+          mainPort.send(raw);
+        }
+      }
+    } catch (e) {
+      mainPort.send(jsonEncode({
+        '@type': '_tgramdriveIsolateError',
+        'message': 'TDLib receive loop failed: $e',
+      }));
+    }
+  }
+}
+
 /// Production TDLib implementation over Dart FFI (`libtdjson`).
-/// Runs `td_receive` in a dedicated background isolate so UI stays 60/120fps.
+/// Uses [_TdlibReceiveDispatcher] so `td_receive` runs in a single dedicated isolate.
 class TdlibTelegramGateway implements TelegramGateway {
   TdlibTelegramGateway(this._ffi);
 
@@ -26,11 +119,12 @@ class TdlibTelegramGateway implements TelegramGateway {
   AuthState _authState = const AuthState(step: AuthStep.initializing);
 
   int? _clientId;
-  Isolate? _receiveIsolate;
-  ReceivePort? _receivePort;
   TelegramConfig? _config;
   String? _tdlibDir;
   String? _pendingPhoneNumber;
+  Timer? _initWatchdog;
+  String _lastTdAuthState = 'none';
+  bool _sendingTdlibParams = false;
 
   int _extraCounter = 0;
   final Map<String, Completer<Map<String, dynamic>>> _pending = {};
@@ -48,6 +142,10 @@ class TdlibTelegramGateway implements TelegramGateway {
   bool get isNativeTdlibLoaded => true;
 
   void _emitAuth(AuthState next) {
+    if (next.step != AuthStep.initializing) {
+      _initWatchdog?.cancel();
+      _initWatchdog = null;
+    }
     _authState = next;
     if (!_authController.isClosed) {
       _authController.add(next);
@@ -60,45 +158,53 @@ class TdlibTelegramGateway implements TelegramGateway {
     _tdlibDir = tdlibDir;
     if (_clientId != null) return;
 
+    _initWatchdog?.cancel();
+    _initWatchdog = Timer(const Duration(seconds: 15), () {
+      if (_authState.step == AuthStep.initializing) {
+        _emitAuth(_authState.copyWith(
+          step: AuthStep.error,
+          errorMessage:
+              'Timed out initializing Telegram client (last state: $_lastTdAuthState). Tap Retry Connection.',
+          isBusy: false,
+        ));
+      }
+    });
+
     // Quiet TDLib internal stdout logging
     _ffi.execute(jsonEncode({
       '@type': 'setLogVerbosityLevel',
       'new_verbosity_level': 1,
     }));
 
-    _clientId = _ffi.createClientId();
-    _receivePort = ReceivePort();
-    _receivePort!.listen(_handleIncomingRaw);
-
-    _receiveIsolate = await Isolate.spawn(
-      _tdlibReceiveLoop,
-      _receivePort!.sendPort,
-      debugName: 'tdlib_receive_loop',
-    );
+    final cid = _ffi.createClientId();
+    _clientId = cid;
+    _TdlibReceiveDispatcher.register(cid, _handleIncomingMessage);
+    await _TdlibReceiveDispatcher.ensureStarted();
 
     // Trigger initial authorizationStateWaitTdlibParameters update
-    await _send({'@type': 'getAuthorizationState'}).catchError((_) => <String, dynamic>{});
-  }
-
-  static void _tdlibReceiveLoop(SendPort mainPort) {
-    final ffi = TdlibFfi.tryLoad();
-    if (ffi == null) return;
-    while (true) {
-      final raw = ffi.receive(0.5);
-      if (raw != null && raw.isNotEmpty) {
-        mainPort.send(raw);
+    try {
+      final authRes = await _send({'@type': 'getAuthorizationState'});
+      final authType = authRes['@type'] as String?;
+      debugPrint('TDLib getAuthorizationState -> $authType');
+      if (authType != null &&
+          authType.startsWith('authorizationState') &&
+          _authState.step == AuthStep.initializing &&
+          _lastTdAuthState == 'none') {
+        await _handleAuthorizationUpdate(authRes);
+      }
+    } catch (e) {
+      debugPrint('TDLib getAuthorizationState error: $e');
+      if (_authState.step == AuthStep.initializing) {
+        _emitAuth(_authState.copyWith(
+          step: AuthStep.error,
+          errorMessage: 'TDLib initialization failed: $e',
+          isBusy: false,
+        ));
       }
     }
   }
 
-  void _handleIncomingRaw(dynamic raw) {
-    if (raw is! String) return;
-    Map<String, dynamic> msg;
-    try {
-      msg = jsonDecode(raw) as Map<String, dynamic>;
-    } catch (_) {
-      return;
-    }
+  void _handleIncomingMessage(Map<String, dynamic> msg) {
 
     final extra = msg['@extra'] as String?;
     if (extra != null && _pending.containsKey(extra)) {
@@ -118,6 +224,14 @@ class TdlibTelegramGateway implements TelegramGateway {
     }
 
     final type = msg['@type'] as String?;
+    if (type == '_tgramdriveIsolateError') {
+      _emitAuth(_authState.copyWith(
+        step: AuthStep.error,
+        errorMessage: msg['message'] as String? ?? 'TDLib background isolate failed.',
+        isBusy: false,
+      ));
+      return;
+    }
     if (type == 'updateAuthorizationState') {
       _handleAuthorizationUpdate(
         msg['authorization_state'] as Map<String, dynamic>? ?? const {},
@@ -164,8 +278,14 @@ class TdlibTelegramGateway implements TelegramGateway {
 
   Future<void> _handleAuthorizationUpdate(Map<String, dynamic> state) async {
     final stateType = state['@type'] as String?;
+    if (stateType != null) {
+      _lastTdAuthState = stateType;
+      debugPrint('TDLib auth state -> $stateType');
+    }
     switch (stateType) {
       case 'authorizationStateWaitTdlibParameters':
+        if (_sendingTdlibParams) return;
+        _sendingTdlibParams = true;
         final cfg = _config ?? TelegramConfig.defaults;
         final base = _tdlibDir ?? Directory.systemTemp.path;
         final dbDir = p.join(base, 'tdlib_db');
@@ -190,35 +310,49 @@ class TdlibTelegramGateway implements TelegramGateway {
         try {
           await _send(flatParams);
         } catch (e) {
+          debugPrint('TDLib flat setTdlibParameters -> $e');
           // Support TDLib 1.8.0 (e.g., Homebrew macOS) which wraps parameters.
           // Do not treat "Unexpected setTdlibParameters" as a nested fallback.
           final msg = e.toString();
-          if (!msg.contains('Unexpected setTdlibParameters')) {
-            final needsNested = msg.contains('tdlibParameters') ||
-                msg.contains('Field parameters') ||
-                (msg.contains('parameters') && msg.contains('required'));
+          final lower = msg.toLowerCase();
+          if (!lower.contains('unexpected settdlibparameters')) {
+            final needsNested = lower.contains('tdlibparameters') ||
+                lower.contains('field parameters') ||
+                (lower.contains('parameters') &&
+                    (lower.contains('required') ||
+                        lower.contains('specified') ||
+                        lower.contains('missing')));
             if (needsNested) {
-              await _send({
-                '@type': 'setTdlibParameters',
-                'parameters': {
-                  '@type': 'tdlibParameters',
-                  'use_test_dc': false,
-                  'database_directory': dbDir,
-                  'files_directory': filesDir,
-                  'use_file_database': true,
-                  'use_chat_info_database': true,
-                  'use_message_database': true,
-                  'use_secret_chats': false,
-                  'api_id': cfg.apiId,
-                  'api_hash': cfg.apiHash,
-                  'system_language_code': 'en',
-                  'device_model': Platform.operatingSystem,
-                  'system_version': Platform.operatingSystemVersion,
-                  'application_version': '2.1.0',
-                  'enable_storage_optimizer': true,
-                  'ignore_file_names': false,
-                },
-              });
+              try {
+                await _send({
+                  '@type': 'setTdlibParameters',
+                  'parameters': {
+                    '@type': 'tdlibParameters',
+                    'use_test_dc': false,
+                    'database_directory': dbDir,
+                    'files_directory': filesDir,
+                    'use_file_database': true,
+                    'use_chat_info_database': true,
+                    'use_message_database': true,
+                    'use_secret_chats': false,
+                    'api_id': cfg.apiId,
+                    'api_hash': cfg.apiHash,
+                    'system_language_code': 'en',
+                    'device_model': Platform.operatingSystem,
+                    'system_version': Platform.operatingSystemVersion,
+                    'application_version': '2.1.0',
+                    'enable_storage_optimizer': true,
+                    'ignore_file_names': false,
+                  },
+                });
+              } catch (nestedErr) {
+                debugPrint('TDLib nested setTdlibParameters -> $nestedErr');
+                _emitAuth(_authState.copyWith(
+                  step: AuthStep.error,
+                  errorMessage: 'TDLib parameters error: $nestedErr',
+                  isBusy: false,
+                ));
+              }
             } else {
               _emitAuth(_authState.copyWith(
                 step: AuthStep.error,
@@ -227,12 +361,22 @@ class TdlibTelegramGateway implements TelegramGateway {
               ));
             }
           }
+        } finally {
+          _sendingTdlibParams = false;
         }
       case 'authorizationStateWaitEncryptionKey':
-        await _send({
-          '@type': 'checkDatabaseEncryptionKey',
-          'encryption_key': '',
-        });
+        try {
+          await _send({
+            '@type': 'checkDatabaseEncryptionKey',
+            'encryption_key': '',
+          });
+        } catch (e) {
+          _emitAuth(_authState.copyWith(
+            step: AuthStep.error,
+            errorMessage: 'TDLib encryption key check failed: $e',
+            isBusy: false,
+          ));
+        }
       case 'authorizationStateWaitPhoneNumber':
         _emitAuth(_authState.copyWith(
           step: AuthStep.waitPhoneNumber,
@@ -268,32 +412,43 @@ class TdlibTelegramGateway implements TelegramGateway {
           clearError: true,
         ));
       case 'authorizationStateReady':
-        final me = await _send({'@type': 'getMe'});
-        final usernamesObj = me['usernames'] as Map<String, dynamic>?;
-        final activeUsernames =
-            usernamesObj?['active_usernames'] as List<dynamic>?;
-        final username = me['username'] as String? ??
-            (activeUsernames != null && activeUsernames.isNotEmpty
-                ? activeUsernames.first as String?
-                : null);
-        final user = TelegramUser(
-          id: (me['id'] as num).toInt(),
-          firstName: me['first_name'] as String? ?? 'Telegram',
-          lastName: me['last_name'] as String? ?? '',
-          username: username,
-          phoneNumber: me['phone_number'] as String? ?? '',
-          isPremium: me['is_premium'] as bool? ?? false,
-          dcId: 2,
-        );
-        _emitAuth(AuthState(
-          step: AuthStep.ready,
-          user: user,
-          isBusy: false,
-        ));
+        try {
+          final me = await _send({'@type': 'getMe'});
+          final usernamesObj = me['usernames'] as Map<String, dynamic>?;
+          final activeUsernames =
+              usernamesObj?['active_usernames'] as List<dynamic>?;
+          final username = me['username'] as String? ??
+              (activeUsernames != null && activeUsernames.isNotEmpty
+                  ? activeUsernames.first as String?
+                  : null);
+          final user = TelegramUser(
+            id: (me['id'] as num).toInt(),
+            firstName: me['first_name'] as String? ?? 'Telegram',
+            lastName: me['last_name'] as String? ?? '',
+            username: username,
+            phoneNumber: me['phone_number'] as String? ?? '',
+            isPremium: me['is_premium'] as bool? ?? false,
+            dcId: 2,
+          );
+          _emitAuth(AuthState(
+            step: AuthStep.ready,
+            user: user,
+            isBusy: false,
+          ));
+        } catch (e) {
+          _emitAuth(_authState.copyWith(
+            step: AuthStep.error,
+            errorMessage: 'Failed to load Telegram profile: $e',
+            isBusy: false,
+          ));
+        }
       case 'authorizationStateClosed':
         _pending.clear();
         _sessionFileIds.clear();
-        _clientId = _ffi.createClientId();
+        _TdlibReceiveDispatcher.unregister(_clientId);
+        final nextCid = _ffi.createClientId();
+        _clientId = nextCid;
+        _TdlibReceiveDispatcher.register(nextCid, _handleIncomingMessage);
         _emitAuth(const AuthState(step: AuthStep.initializing));
         unawaited(
           _send({'@type': 'getAuthorizationState'})
@@ -400,12 +555,15 @@ class TdlibTelegramGateway implements TelegramGateway {
 
   @override
   Future<void> dispose() async {
+    _initWatchdog?.cancel();
+    _initWatchdog = null;
     _sessionFileIds.clear();
-    if (_clientId != null) {
+    final cid = _clientId;
+    if (cid != null) {
       await _send({'@type': 'close'}).catchError((_) => <String, dynamic>{});
+      _TdlibReceiveDispatcher.unregister(cid);
+      _clientId = null;
     }
-    _receiveIsolate?.kill(priority: Isolate.immediate);
-    _receivePort?.close();
     await _authController.close();
   }
 

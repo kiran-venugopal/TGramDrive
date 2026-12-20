@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:tgramdrive/core/config/app_release_service.dart';
+import 'package:tgramdrive/core/utils/app_logger.dart';
 
 void main() {
   group('AppReleaseService', () {
@@ -92,6 +93,34 @@ void main() {
         ),
         throwsException,
       );
+    });
+  });
+
+  group('AppLogger', () {
+    test('records errors, enforces ring buffer limit, and formats report', () {
+      final logger = AppLogger.instance;
+      logger.clear();
+      for (var i = 0; i < AppLogger.maxEntries + 15; i++) {
+        logger.info('Sync', 'event $i');
+      }
+      logger.error('Auth', Exception('boom'), StackTrace.current);
+
+      expect(logger.entries.length, AppLogger.maxEntries);
+      expect(logger.errorCount, 1);
+
+      final report = logger.formatReport(
+        appVersion: '1.0.0+1',
+        platformLabel: 'macos',
+      );
+      expect(report, contains('TGramDrive Diagnostic Logs'));
+      expect(report, contains('App Version: 1.0.0+1'));
+      expect(report, contains('[ERROR] [Auth] Exception: boom'));
+      expect(logger.suggestedFileName(), startsWith('tgramdrive-logs-'));
+      expect(logger.suggestedFileName(), endsWith('.txt'));
+
+      logger.clear();
+      expect(logger.entries, isEmpty);
+      expect(logger.errorCount, 0);
     });
   });
 }

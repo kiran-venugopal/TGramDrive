@@ -10,6 +10,7 @@ import '../../core/config/telegram_config.dart';
 import '../../core/platform/platform_bridge.dart';
 import '../../core/security/biometric_service.dart';
 import '../../core/security/secure_store.dart';
+import '../../core/utils/app_logger.dart';
 import '../../core/utils/flood_wait.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/db/local_database.dart';
@@ -241,27 +242,31 @@ class SettingsController extends Notifier<AppSettingsState> {
   }
 
   Future<void> _load() async {
-    final store = ref.read(secureStoreProvider);
-    final presetRaw = await store.readThemePreset();
-    final preset = TGramThemePreset.values.firstWhere(
-      (e) => e.name == presetRaw,
-      orElse: () => TGramThemePreset.darkSlate,
-    );
-    final bio = kIsWeb ? false : await store.readBiometricLock();
-    final cacheMb = await store.readCacheLimitMb();
-    final wifiOnly = await store.readWifiOnlyUploads();
-    final parallel = await store.readParallelWorkers();
-    final cfg = await store.loadTelegramConfig();
+    try {
+      final store = ref.read(secureStoreProvider);
+      final presetRaw = await store.readThemePreset();
+      final preset = TGramThemePreset.values.firstWhere(
+        (e) => e.name == presetRaw,
+        orElse: () => TGramThemePreset.darkSlate,
+      );
+      final bio = kIsWeb ? false : await store.readBiometricLock();
+      final cacheMb = await store.readCacheLimitMb();
+      final wifiOnly = await store.readWifiOnlyUploads();
+      final parallel = await store.readParallelWorkers();
+      final cfg = await store.loadTelegramConfig();
 
-    state = AppSettingsState(
-      themePreset: preset,
-      biometricLockEnabled: bio,
-      isLocked: bio,
-      cacheLimitMb: cacheMb,
-      wifiOnlyUploads: wifiOnly,
-      parallelWorkers: parallel,
-      telegramConfig: cfg,
-    );
+      state = AppSettingsState(
+        themePreset: preset,
+        biometricLockEnabled: bio,
+        isLocked: bio,
+        cacheLimitMb: cacheMb,
+        wifiOnlyUploads: wifiOnly,
+        parallelWorkers: parallel,
+        telegramConfig: cfg,
+      );
+    } catch (e, st) {
+      AppLogger.instance.error('Settings', e, st);
+    }
   }
 
   Future<void> setThemePreset(TGramThemePreset preset) async {
@@ -325,17 +330,22 @@ class AuthController extends Notifier<AuthState> {
       _sub?.cancel();
       _gateway?.dispose();
     });
-    _boot();
+    Future.microtask(_boot);
     return const AuthState(step: AuthStep.initializing);
   }
 
   Future<void> _boot() async {
     final gw = createPlatformTelegramGateway();
+    debugPrint('AuthController._boot gateway=${gw?.runtimeType}');
     if (gw == null) {
-      state = const AuthState(
+      final loadError = getPlatformTdlibLoadError();
+      final detail = loadError != null ? '\n$loadError' : '';
+      final message =
+          'Native TDLib library (libtdjson) could not be loaded on this device.$detail';
+      AppLogger.instance.error('Auth', message);
+      state = AuthState(
         step: AuthStep.error,
-        errorMessage:
-            'Native TDLib library (libtdjson) could not be loaded on this device.',
+        errorMessage: message,
       );
       return;
     }
@@ -352,26 +362,50 @@ class AuthController extends Notifier<AuthState> {
 
     _gateway = gw;
     _sub = _gateway!.authStream.listen((next) async {
+      if (next.errorMessage != null && next.errorMessage!.isNotEmpty) {
+        AppLogger.instance.error('Auth', next.errorMessage!);
+      }
       state = next;
       if (next.step == AuthStep.ready && next.user != null) {
-        await ref.read(secureStoreProvider).upsertAccount(
-              SecureAccountRecord(
-                userId: next.user!.id,
-                displayName: next.user!.fullName,
-                phoneNumber: next.user!.phoneNumber,
-                isPremium: next.user!.isPremium,
-                dcId: next.user!.dcId,
-                isDemo: false,
-              ),
-            );
-        await ref
-            .read(workspaceProvider.notifier)
-            .attachSession(user: next.user!, gateway: _gateway!);
+        try {
+          await ref.read(secureStoreProvider).upsertAccount(
+                SecureAccountRecord(
+                  userId: next.user!.id,
+                  displayName: next.user!.fullName,
+                  phoneNumber: next.user!.phoneNumber,
+                  isPremium: next.user!.isPremium,
+                  dcId: next.user!.dcId,
+                  isDemo: false,
+                ),
+              );
+        } catch (e, st) {
+          AppLogger.instance.error('SecureStore', e, st);
+        }
+        try {
+          await ref
+              .read(workspaceProvider.notifier)
+              .attachSession(user: next.user!, gateway: _gateway!);
+        } catch (e, st) {
+          AppLogger.instance.error('Workspace', e, st);
+          state = state.copyWith(
+            step: AuthStep.error,
+            errorMessage: 'Failed to open local workspace: $e',
+            isBusy: false,
+          );
+        }
       }
     });
 
-    final tdDir = await getPlatformTdlibDir();
-    await _gateway!.initialize(cfg, tdlibDir: tdDir);
+    try {
+      final tdDir = await getPlatformTdlibDir();
+      await _gateway!.initialize(cfg, tdlibDir: tdDir);
+    } catch (e, st) {
+      AppLogger.instance.error('Auth', e, st);
+      state = AuthState(
+        step: AuthStep.error,
+        errorMessage: 'Failed to initialize Telegram client: $e',
+      );
+    }
   }
 
   Future<void> submitPhone(String phone) => _gateway!.submitPhoneNumber(phone);
@@ -398,7 +432,11 @@ class AuthController extends Notifier<AuthState> {
     await ref.read(workspaceProvider.notifier).detachSession();
     await _gateway?.logOut();
     if (uid != null) {
-      await ref.read(secureStoreProvider).removeAccount(uid);
+      try {
+        await ref.read(secureStoreProvider).removeAccount(uid);
+      } catch (e) {
+        debugPrint('Non-fatal account removal error: $e');
+      }
     }
   }
 }

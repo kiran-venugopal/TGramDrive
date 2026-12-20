@@ -35,18 +35,23 @@ class TdlibFfi {
   final _TdReceiveDart _receive;
   final _TdExecuteDart _execute;
 
+  static String? lastLoadError;
+
   static TdlibFfi? tryLoad() {
     final candidates = _candidatePaths();
+    final errors = <String>[];
     for (final path in candidates) {
       try {
         final lib = path == '__PROCESS__'
             ? DynamicLibrary.process()
             : DynamicLibrary.open(path);
+        lastLoadError = null;
         return TdlibFfi._(lib);
-      } catch (_) {
-        // Try next candidate
+      } catch (e) {
+        errors.add('$path: $e');
       }
     }
+    lastLoadError = errors.isEmpty ? null : errors.first;
     return null;
   }
 

@@ -1,6 +1,8 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../config/telegram_config.dart';
+import '../platform/platform_bridge.dart';
 
 /// Abstracts OS-backed secure storage (Apple Keychain, Android Keystore,
 /// Windows Credential Manager, Linux libsecret) with an in-memory fallback
@@ -12,20 +14,56 @@ abstract class KeyValueSecretStore {
 }
 
 class FlutterKeyValueSecretStore implements KeyValueSecretStore {
-  FlutterKeyValueSecretStore([FlutterSecureStorage? storage])
-      : _storage = storage ?? const FlutterSecureStorage();
+  FlutterKeyValueSecretStore([
+    FlutterSecureStorage? storage,
+    KeyValueSecretStore? fallback,
+  ])  : _storage = storage ??
+            const FlutterSecureStorage(
+              // Use legacy login keychain on macOS so ad-hoc signed builds
+              // (without an Apple Developer Team ID / keychain-access-groups)
+              // do not fail with OSStatus -34018.
+              mOptions: MacOsOptions(usesDataProtectionKeychain: false),
+            ),
+        _fallback = fallback;
 
   final FlutterSecureStorage _storage;
+  KeyValueSecretStore? _fallback;
+
+  KeyValueSecretStore get _fallbackStore =>
+      _fallback ??= createPlatformFallbackSecretStore();
 
   @override
-  Future<String?> read(String key) => _storage.read(key: key);
+  Future<String?> read(String key) async {
+    try {
+      final value = await _storage.read(key: key);
+      if (value != null) return value;
+    } catch (e) {
+      debugPrint('SecureStorage read fallback ($key): $e');
+    }
+    return _fallbackStore.read(key);
+  }
 
   @override
-  Future<void> write(String key, String value) =>
-      _storage.write(key: key, value: value);
+  Future<void> write(String key, String value) async {
+    try {
+      await _storage.write(key: key, value: value);
+      await _fallbackStore.delete(key);
+      return;
+    } catch (e) {
+      debugPrint('SecureStorage write fallback ($key): $e');
+    }
+    await _fallbackStore.write(key, value);
+  }
 
   @override
-  Future<void> delete(String key) => _storage.delete(key: key);
+  Future<void> delete(String key) async {
+    try {
+      await _storage.delete(key: key);
+    } catch (e) {
+      debugPrint('SecureStorage delete fallback ($key): $e');
+    }
+    await _fallbackStore.delete(key);
+  }
 }
 
 class MemorySecretStore implements KeyValueSecretStore {

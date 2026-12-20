@@ -6,6 +6,7 @@ import '../../app/router/app_providers.dart';
 import '../../app/theme/tgram_colors.dart';
 import '../../app/theme/tgram_theme.dart';
 import '../../core/utils/countries.dart';
+import '../../core/utils/log_exporter.dart';
 import '../../data/models/auth_state.dart';
 import '../widgets/tgram_brand_header.dart';
 
@@ -318,22 +319,53 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         .bodySmall
                         ?.copyWith(color: TGramColors.darkOnErrorContainer),
                   ),
-                  if (auth.step == AuthStep.error) ...[
-                    const SizedBox(height: 8),
-                    TextButton.icon(
-                      onPressed: () =>
-                          ref.read(authProvider.notifier).retryConnection(),
-                      style: TextButton.styleFrom(
-                        foregroundColor: TGramColors.darkOnErrorContainer,
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 4),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      if (auth.step == AuthStep.error)
+                        TextButton.icon(
+                          onPressed: () =>
+                              ref.read(authProvider.notifier).retryConnection(),
+                          style: TextButton.styleFrom(
+                            foregroundColor: TGramColors.darkOnErrorContainer,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Retry Connection'),
+                        ),
+                      TextButton.icon(
+                        onPressed: () =>
+                            DiagnosticLogActions.exportToFile(context),
+                        style: TextButton.styleFrom(
+                          foregroundColor: TGramColors.darkOnErrorContainer,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.download_rounded, size: 16),
+                        label: const Text('Export Logs'),
                       ),
-                      icon: const Icon(Icons.refresh_rounded, size: 16),
-                      label: const Text('Retry Connection'),
-                    ),
-                  ],
+                      TextButton.icon(
+                        onPressed: () =>
+                            DiagnosticLogActions.copyToClipboard(context),
+                        style: TextButton.styleFrom(
+                          foregroundColor: TGramColors.darkOnErrorContainer,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                        label: const Text('Copy Logs'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -342,6 +374,14 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 28),
               child: Center(child: CircularProgressIndicator()),
+            )
+          else if (auth.step == AuthStep.error)
+            Text(
+              'Unable to start Telegram sign-in. Fix the issue above and tap Retry Connection.',
+              style: Theme.of(context)
+                  .textTheme
+                  .bodySmall
+                  ?.copyWith(color: p.onSurfaceVariant),
             )
           else if (auth.step == AuthStep.waitCode) ...[
             Text('Enter verification code',

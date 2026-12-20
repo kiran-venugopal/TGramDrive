@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'dart:ui' show Locale;
 
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tgramdrive/core/config/telegram_config.dart';
 import 'package:tgramdrive/core/security/secure_store.dart';
@@ -433,6 +435,25 @@ void main() {
       expect(TelegramConfig.defaults.isValid, isFalse);
     });
 
+    test('FlutterKeyValueSecretStore falls back when Keychain throws -34018', () async {
+      final fallback = MemorySecretStore();
+      final store = SecureStore(
+        FlutterKeyValueSecretStore(_FailingFlutterSecureStorage(), fallback),
+      );
+      await store.upsertAccount(const SecureAccountRecord(
+        userId: 2002,
+        displayName: 'macOS User',
+        phoneNumber: '+15550002222',
+        isPremium: false,
+        dcId: 2,
+      ));
+      expect(await store.getActiveUserId(), 2002);
+      final accounts = await store.loadAccounts();
+      expect(accounts.single.userId, 2002);
+      await store.removeAccount(2002);
+      expect(await store.getActiveUserId(), isNull);
+    });
+
     test('Formatters categorizes and resolves MIME types for all video formats', () {
       const videoFiles = [
         ('movie.mp4', 'video/mp4'),
@@ -697,4 +718,50 @@ class _PagedChannelGateway extends DemoTelegramGateway {
 
     return const ChannelHistoryPage(files: [], rawCount: 0);
   }
+}
+
+class _FailingFlutterSecureStorage extends FlutterSecureStorage {
+  const _FailingFlutterSecureStorage();
+
+  Never _throwEntitlementError() => throw PlatformException(
+        code: 'Unexpected security result code',
+        message: 'Code: -34018, Message: A required entitlement isn\'t present.',
+      );
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async =>
+      _throwEntitlementError();
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async =>
+      _throwEntitlementError();
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async =>
+      _throwEntitlementError();
 }

@@ -8,7 +8,9 @@ import '../../app/theme/tgram_colors.dart';
 import '../../app/theme/tgram_theme.dart';
 import '../../core/config/app_release_service.dart';
 import '../../core/platform/platform_bridge.dart';
+import '../../core/utils/app_logger.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/log_exporter.dart';
 import '../../data/models/sync_status.dart';
 import 'channel_selection_screen.dart';
 
@@ -536,6 +538,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                     icon: const Icon(Icons.open_in_new_rounded, size: 16),
                     label: const Text('GitHub Releases'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () => DiagnosticLogActions.exportToFile(context),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: p.outlineVariant),
+                      shape: const StadiumBorder(),
+                    ),
+                    icon: const Icon(Icons.bug_report_outlined, size: 16),
+                    label: Text(
+                      AppLogger.instance.errorCount > 0
+                          ? 'Export Logs (${AppLogger.instance.errorCount})'
+                          : 'Export Logs',
+                    ),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        DiagnosticLogActions.copyToClipboard(context),
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(color: p.outlineVariant),
+                      shape: const StadiumBorder(),
+                    ),
+                    icon: const Icon(Icons.copy_rounded, size: 16),
+                    label: const Text('Copy Logs'),
                   ),
                 ],
               ),

@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../core/utils/app_logger.dart';
 import '../../core/utils/flood_wait.dart';
 import '../db/local_database.dart';
 import '../models/source_channel.dart';
@@ -139,7 +140,12 @@ class ChannelIndexer {
         ));
         await Future<void>.delayed(fw.backoffDuration);
         continue;
-      } catch (_) {
+      } catch (e, st) {
+        AppLogger.instance.error(
+          'ChannelIndexer',
+          'Scan failed for "${source.title}" (filter=${filter ?? 'recent'}): $e',
+          st,
+        );
         break;
       }
 

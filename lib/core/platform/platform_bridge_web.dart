@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import '../../data/tdlib/tdweb_telegram_gateway.dart';
 import '../../data/tdlib/telegram_gateway.dart';
+import '../security/secure_store.dart';
 
 @JS('TGramWebBridge')
 external _WebDownloadBridge get _bridge;
@@ -17,6 +18,8 @@ extension type _WebDownloadBridge._(JSObject _) implements JSObject {
 }
 
 TelegramGateway? createPlatformTelegramGateway() => TdwebTelegramGateway();
+
+String? getPlatformTdlibLoadError() => null;
 
 Future<String?> getPlatformTdlibDir() async => null;
 
@@ -38,3 +41,5 @@ Future<bool> savePlatformBytes({
 Future<Uint8List?> readPlatformFilePath(String path) async => null;
 
 Future<int?> getPlatformFileSize(String path) async => null;
+
+KeyValueSecretStore createPlatformFallbackSecretStore() => MemorySecretStore();

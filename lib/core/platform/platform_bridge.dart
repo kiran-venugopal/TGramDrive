@@ -1,11 +1,14 @@
 import 'dart:typed_data';
 import '../../data/tdlib/telegram_gateway.dart';
+import '../security/secure_store.dart';
 
 import 'platform_bridge_native.dart'
     if (dart.library.js_interop) 'platform_bridge_web.dart' as impl;
 
 TelegramGateway? createPlatformTelegramGateway() =>
     impl.createPlatformTelegramGateway();
+
+String? getPlatformTdlibLoadError() => impl.getPlatformTdlibLoadError();
 
 Future<String?> getPlatformTdlibDir() => impl.getPlatformTdlibDir();
 
@@ -23,3 +26,6 @@ Future<Uint8List?> readPlatformFilePath(String path) =>
 
 Future<int?> getPlatformFileSize(String path) =>
     impl.getPlatformFileSize(path);
+
+KeyValueSecretStore createPlatformFallbackSecretStore() =>
+    impl.createPlatformFallbackSecretStore();
