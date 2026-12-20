@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-20
+
 ### Added
 - In-app diagnostic error log capture (`AppLogger`) with **Export Logs** and **Copy Logs** actions in Settings and the Login error banner.
 - Local/CI macOS `libtdjson.dylib` bundling (`macos/bundle_tdlib.sh`).
