@@ -318,8 +318,24 @@ void main() {
       expect(sync2.currentStatus.mode, SyncMode.cloudSynced);
       expect(db.savedMsgIndexId, realMsgId);
 
+      // Errors keep cloud sync toggle enabled and expose statusMessage
+      final failingGw = _FailingUpsertGateway();
+      await failingGw.initialize(TelegramConfig.defaults);
+      final sync3 = SavedMessagesSync(db: db, gateway: failingGw);
+      await sync3.pushNow(createIfMissing: true);
+      expect(sync3.currentStatus.mode, SyncMode.error);
+      expect(sync3.currentStatus.isCloudSyncEnabled, isTrue);
+      expect(sync3.currentStatus.statusMessage, contains('upload failed'));
+
+      failingGw.shouldFailUpsert = false;
+      await sync3.pushNow(createIfMissing: true);
+      expect(sync3.currentStatus.mode, SyncMode.cloudSynced);
+      expect(sync3.currentStatus.statusMessage, isNull);
+
       sync.dispose();
       sync2.dispose();
+      sync3.dispose();
+      await failingGw.dispose();
     });
 
     test('ChannelIndexer scans mounted sources into local SQLite', () async {
@@ -764,4 +780,22 @@ class _FailingFlutterSecureStorage extends FlutterSecureStorage {
     WindowsOptions? wOptions,
   }) async =>
       _throwEntitlementError();
+}
+
+class _FailingUpsertGateway extends DemoTelegramGateway {
+  bool shouldFailUpsert = true;
+
+  @override
+  Future<int> upsertSavedMessagesIndex({
+    required List<int> gzipBytes,
+    int? existingMessageId,
+  }) async {
+    if (shouldFailUpsert) {
+      throw Exception('upload failed');
+    }
+    return super.upsertSavedMessagesIndex(
+      gzipBytes: gzipBytes,
+      existingMessageId: existingMessageId,
+    );
+  }
 }

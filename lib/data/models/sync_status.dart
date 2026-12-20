@@ -11,6 +11,7 @@ enum SyncMode {
 class SyncStatus {
   const SyncStatus({
     this.mode = SyncMode.notConfigured,
+    this.enabled = false,
     this.revision = 0,
     this.lastSyncedAt,
     this.savedMessageIndexId,
@@ -21,6 +22,7 @@ class SyncStatus {
   });
 
   final SyncMode mode;
+  final bool enabled;
   final int revision;
   final int? lastSyncedAt;
   final int? savedMessageIndexId;
@@ -30,12 +32,14 @@ class SyncStatus {
   final String? statusMessage;
 
   bool get isCloudSyncEnabled =>
+      enabled ||
       mode == SyncMode.cloudSynced ||
       mode == SyncMode.syncing ||
       mode == SyncMode.missingRemoteIndex;
 
   SyncStatus copyWith({
     SyncMode? mode,
+    bool? enabled,
     int? revision,
     int? lastSyncedAt,
     int? savedMessageIndexId,
@@ -45,9 +49,11 @@ class SyncStatus {
     int? floodWaitSeconds,
     bool clearFloodWait = false,
     String? statusMessage,
+    bool clearStatusMessage = false,
   }) {
     return SyncStatus(
       mode: mode ?? this.mode,
+      enabled: enabled ?? this.enabled,
       revision: revision ?? this.revision,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
       savedMessageIndexId: clearSavedMsgId
@@ -57,7 +63,8 @@ class SyncStatus {
       bannerDismissed: bannerDismissed ?? this.bannerDismissed,
       floodWaitSeconds:
           clearFloodWait ? null : (floodWaitSeconds ?? this.floodWaitSeconds),
-      statusMessage: statusMessage ?? this.statusMessage,
+      statusMessage:
+          clearStatusMessage ? null : (statusMessage ?? this.statusMessage),
     );
   }
 }

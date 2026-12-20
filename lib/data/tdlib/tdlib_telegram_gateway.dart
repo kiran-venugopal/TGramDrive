@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 
 import '../../core/config/telegram_config.dart';
+import '../../core/utils/app_logger.dart';
 import '../../core/utils/flood_wait.dart';
 import '../models/auth_state.dart';
 import '../models/source_channel.dart';
@@ -129,6 +130,8 @@ class TdlibTelegramGateway implements TelegramGateway {
   int _extraCounter = 0;
   final Map<String, Completer<Map<String, dynamic>>> _pending = {};
   final Map<int, Completer<Map<String, dynamic>>> _pendingMessageSends = {};
+  final Map<int, Map<String, dynamic>> _earlyCommittedMessages = {};
+  final Map<int, String> _earlyFailedMessages = {};
   final Map<int, StreamController<Map<String, dynamic>>> _fileUpdateStreams = {};
   final Map<(int, int), int> _sessionFileIds = {};
 
@@ -245,16 +248,22 @@ class TdlibTelegramGateway implements TelegramGateway {
     } else if (type == 'updateMessageSendSucceeded') {
       final oldId = (msg['old_message_id'] as num?)?.toInt();
       final committed = msg['message'] as Map<String, dynamic>?;
-      if (oldId != null &&
-          committed != null &&
-          _pendingMessageSends.containsKey(oldId)) {
-        _pendingMessageSends.remove(oldId)!.complete(committed);
+      if (oldId != null && committed != null) {
+        if (_pendingMessageSends.containsKey(oldId)) {
+          _pendingMessageSends.remove(oldId)!.complete(committed);
+        } else {
+          _earlyCommittedMessages[oldId] = committed;
+        }
       }
     } else if (type == 'updateMessageSendFailed') {
       final oldId = (msg['old_message_id'] as num?)?.toInt();
-      if (oldId != null && _pendingMessageSends.containsKey(oldId)) {
+      if (oldId != null) {
         final errText = msg['error_message'] as String? ?? 'Send failed';
-        _pendingMessageSends.remove(oldId)!.completeError(Exception(errText));
+        if (_pendingMessageSends.containsKey(oldId)) {
+          _pendingMessageSends.remove(oldId)!.completeError(Exception(errText));
+        } else {
+          _earlyFailedMessages[oldId] = errText;
+        }
       }
     }
   }
@@ -265,6 +274,10 @@ class TdlibTelegramGateway implements TelegramGateway {
     if (sent['sending_state'] == null) return sent;
     final tempId = (sent['id'] as num?)?.toInt();
     if (tempId == null) return sent;
+    final earlyCommit = _earlyCommittedMessages.remove(tempId);
+    if (earlyCommit != null) return earlyCommit;
+    final earlyErr = _earlyFailedMessages.remove(tempId);
+    if (earlyErr != null) throw Exception(earlyErr);
     final c = Completer<Map<String, dynamic>>();
     _pendingMessageSends[tempId] = c;
     return c.future.timeout(
@@ -866,10 +879,14 @@ class TdlibTelegramGateway implements TelegramGateway {
     int? existingMessageId,
   }) async {
     final chatId = await _savedMessagesChatId();
-    final tempFile = File(p.join(
+    final uploadDir = Directory(p.join(
       _tdlibDir ?? Directory.systemTemp.path,
-      'tgramdrive_index.v1.db.gz',
+      'sync_tmp_${DateTime.now().microsecondsSinceEpoch}',
     ));
+    if (!await uploadDir.exists()) {
+      await uploadDir.create(recursive: true);
+    }
+    final tempFile = File(p.join(uploadDir.path, 'tgramdrive_index.v1.db.gz'));
     await tempFile.writeAsBytes(gzipBytes, flush: true);
 
     final content = {
@@ -885,32 +902,61 @@ class TdlibTelegramGateway implements TelegramGateway {
       },
     };
 
-    if (existingMessageId != null) {
-      try {
-        final edited = await _send({
-          '@type': 'editMessageMedia',
-          'chat_id': chatId,
-          'message_id': existingMessageId,
-          'input_message_content': content,
-        });
-        final committed = await _awaitCommittedMessage(edited);
-        return (committed['id'] as num).toInt();
-      } catch (_) {
-        // Fall through to sending a fresh index message if old one was deleted
+    try {
+      if (existingMessageId != null) {
+        try {
+          AppLogger.instance.info(
+            'Sync',
+            'TDLib editMessageMedia (chatId=$chatId, msgId=$existingMessageId, ${gzipBytes.length} bytes)',
+          );
+          final edited = await _send({
+            '@type': 'editMessageMedia',
+            'chat_id': chatId,
+            'message_id': existingMessageId,
+            'input_message_content': content,
+          });
+          final committed = await _awaitCommittedMessage(edited);
+          final committedId = (committed['id'] as num).toInt();
+          AppLogger.instance.info(
+            'Sync',
+            'TDLib editMessageMedia committed msgId=$committedId',
+          );
+          return committedId;
+        } catch (e) {
+          AppLogger.instance.warn(
+            'Sync',
+            'editMessageMedia failed for msg $existingMessageId ($e); sending fresh index message',
+          );
+        }
       }
-    }
 
-    final sent = await _send({
-      '@type': 'sendMessage',
-      'chat_id': chatId,
-      'options': {
-        '@type': 'messageSendOptions',
-        'disable_notification': true,
-      },
-      'input_message_content': content,
-    });
-    final committed = await _awaitCommittedMessage(sent);
-    return (committed['id'] as num).toInt();
+      AppLogger.instance.info(
+        'Sync',
+        'TDLib sendMessage (chatId=$chatId, ${gzipBytes.length} bytes)',
+      );
+      final sent = await _send({
+        '@type': 'sendMessage',
+        'chat_id': chatId,
+        'options': {
+          '@type': 'messageSendOptions',
+          'disable_notification': true,
+        },
+        'input_message_content': content,
+      });
+      final committed = await _awaitCommittedMessage(sent);
+      final committedId = (committed['id'] as num).toInt();
+      AppLogger.instance.info(
+        'Sync',
+        'TDLib sendMessage committed msgId=$committedId',
+      );
+      return committedId;
+    } finally {
+      try {
+        if (await uploadDir.exists()) {
+          await uploadDir.delete(recursive: true);
+        }
+      } catch (_) {}
+    }
   }
 
   @override

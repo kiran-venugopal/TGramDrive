@@ -253,7 +253,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     color: TGramColors.brandBlue),
                 title: const Text('Sync index to Saved Messages'),
                 subtitle: Text(
-                  'tgramdrive_index.v1.db.gz (rev ${workspace.syncStatus.revision})',
+                  _formatSyncSubtitle(workspace.syncStatus),
                   style: TGramTypography.mono(
                       fontSize: 12, color: p.onSurfaceVariant),
                 ),
@@ -262,15 +262,60 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     .read(workspaceProvider.notifier)
                     .enableOrDisableCloudSync(val),
               ),
-              if (workspace.syncStatus.mode == SyncMode.missingRemoteIndex) ...[
+              if (workspace.syncStatus.statusMessage != null) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  child: Text(
+                    workspace.syncStatus.statusMessage!,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: workspace.syncStatus.mode == SyncMode.error
+                              ? TGramColors.darkError
+                              : p.onSurfaceVariant,
+                        ),
+                  ),
+                ),
+              ],
+              if (workspace.syncStatus.isCloudSyncEnabled) ...[
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                  child: FilledButton.icon(
-                    onPressed: () => ref
-                        .read(workspaceProvider.notifier)
-                        .restoreSavedMessagesIndex(),
-                    icon: const Icon(Icons.restore_rounded, size: 18),
-                    label: const Text('Restore Index to Saved Messages'),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed:
+                            workspace.syncStatus.mode == SyncMode.syncing
+                                ? null
+                                : () => ref
+                                    .read(workspaceProvider.notifier)
+                                    .syncNow(),
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: p.outlineVariant),
+                          shape: const StadiumBorder(),
+                        ),
+                        icon: workspace.syncStatus.mode == SyncMode.syncing
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.sync_rounded, size: 16),
+                        label: Text(
+                          workspace.syncStatus.mode == SyncMode.syncing
+                              ? 'Syncing...'
+                              : 'Sync Now',
+                        ),
+                      ),
+                      if (workspace.syncStatus.mode ==
+                          SyncMode.missingRemoteIndex)
+                        FilledButton.icon(
+                          onPressed: () => ref
+                              .read(workspaceProvider.notifier)
+                              .restoreSavedMessagesIndex(),
+                          icon: const Icon(Icons.restore_rounded, size: 18),
+                          label: const Text('Restore Index to Saved Messages'),
+                        ),
+                    ],
                   ),
                 ),
               ],
@@ -594,6 +639,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       appBar: AppBar(title: const Text('Settings')),
       body: content,
     );
+  }
+
+  String _formatSyncSubtitle(SyncStatus status) {
+    final rev = 'rev ${status.revision}';
+    return switch (status.mode) {
+      SyncMode.syncing => 'Syncing $rev to Saved Messages...',
+      SyncMode.cloudSynced => () {
+          final ts = status.lastSyncedAt;
+          if (ts == null) return 'Cloud Synced ($rev)';
+          final dt = DateTime.fromMillisecondsSinceEpoch(ts).toLocal();
+          String two(int n) => n.toString().padLeft(2, '0');
+          final time = '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+          return status.dirty
+              ? 'Pending push ($rev) • last $time'
+              : 'Synced ($rev) at $time';
+        }(),
+      SyncMode.missingRemoteIndex => 'Index deleted from Saved Messages ($rev)',
+      SyncMode.floodWait =>
+        'Rate limited (${status.floodWaitSeconds ?? 0}s) • $rev',
+      SyncMode.error => 'Sync error ($rev)',
+      SyncMode.localOnly || SyncMode.notConfigured => 'Local only ($rev)',
+    };
   }
 
   Widget _themeChip(

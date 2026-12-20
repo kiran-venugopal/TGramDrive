@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Live sync status subtitle, **Sync Now** button, and error visibility in **Settings → Sync index to Saved Messages**.
+- Detailed `AppLogger` entries for every Saved Messages sync attempt and TDLib upload/edit response.
+
+### Fixed
+- Kept Cloud Sync enabled across transient errors/rate-limits instead of flipping the toggle OFF.
+- Used lightweight `checkMessageExists()` before pushes, queued edits arriving during an active push, used fresh per-upload temp directories for `tgramdrive_index.v1.db.gz`, and buffered early `updateMessageSendSucceeded` commits.
+
 ## [1.0.1] - 2026-12-20
+
+### Added
+- In-app diagnostic error log capture (`AppLogger`) with **Export Logs** and **Copy Logs** actions in Settings and the Login error banner.
+- Local/CI macOS `libtdjson.dylib` bundling (`macos/bundle_tdlib.sh`).
+
+### Fixed
+- macOS Keychain `-34018` crash on ad-hoc signed builds (`MacOsOptions(usesDataProtectionKeychain: false)` + resilient local fallback store).
+- TDLib `1.8.x` compatibility (`Parameters aren't specified` nested fallback), single process-wide `td_receive` isolate dispatcher, and surfaced login initialization errors.
+- Updated Linux release TDLib build from `v1.8.0` to `master` to prevent `UPDATE_APP_TO_LOGIN`.
+- Updated native app display/product names to `TGramDrive` across macOS, iOS, Linux, and Windows.
 
 ### Added
 - In-app diagnostic error log capture (`AppLogger`) with **Export Logs** and **Copy Logs** actions in Settings and the Login error banner.

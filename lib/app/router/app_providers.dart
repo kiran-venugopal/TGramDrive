@@ -650,6 +650,10 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     await _sync?.restoreToSavedMessages();
   }
 
+  Future<void> syncNow() async {
+    await _sync?.pushNow(createIfMissing: true);
+  }
+
   void dismissSyncBanner() {
     _sync?.dismissBanner();
   }
