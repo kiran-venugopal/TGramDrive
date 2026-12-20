@@ -409,7 +409,7 @@ jobs:
           flutter build macos --release \
             --build-name="$BUILD_NAME" --build-number="$BUILD_NUMBER" "${DART_DEFINES[@]}"
 
-          APP_DIR="build/macos/Build/Products/Release/tgramdrive.app"
+          APP_DIR="build/macos/Build/Products/Release/TGramDrive.app"
           FRAMEWORKS_DIR="$APP_DIR/Contents/Frameworks"
           mkdir -p "$FRAMEWORKS_DIR"
 
@@ -607,7 +607,7 @@ jobs:
           | **Android (Older 32-bit)** | \`tgramdrive-${TAG}-android-armeabi-v7a.apk\` | For 32-bit ARM devices |
           | **Android (x86_64)** | \`tgramdrive-${TAG}-android-x86_64.apk\` | For x86_64 tablets/emulators |
           | **Android (Universal)** | \`tgramdrive-${TAG}-android-universal.apk\` | Larger APK supporting all ABIs |
-          | **macOS** | \`tgramdrive-${TAG}-macos.zip\` | Bundles \`libtdjson.dylib\` (ad-hoc signed; run \`xattr -cr tgramdrive.app\` if Gatekeeper blocks first launch) |
+          | **macOS** | \`tgramdrive-${TAG}-macos.zip\` | Bundles \`libtdjson.dylib\` (ad-hoc signed; run \`xattr -cr TGramDrive.app\` if Gatekeeper blocks first launch) |
           | **Linux (x64)** | \`tgramdrive-${TAG}-linux-x64.tar.gz\` | Bundles \`lib/libtdjson.so\` |
           | **Windows (x64)** | \`tgramdrive-${TAG}-windows-x64.zip\` | Requires \`tdjson.dll\` alongside \`tgramdrive.exe\` |
           | **Web** | \`tgramdrive-${TAG}-web.zip\` / \`.tar.gz\` | Serve over HTTP/HTTPS (WASM + Service Worker) |
