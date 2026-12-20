@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.3] - 2026-12-21
+
 ### Fixed
 - Added automatic TDLib `inputDocument` schema fallback for `editMessageMedia` and `sendMessage` uploads (`InputFile is not specified` on TDLib `1.8.71` / Linux `master`), while preserving flat `inputMessageDocument` compatibility for Android (`1.8.15`).
 
