@@ -126,6 +126,7 @@ class TdlibTelegramGateway implements TelegramGateway {
   Timer? _initWatchdog;
   String _lastTdAuthState = 'none';
   bool _sendingTdlibParams = false;
+  bool _useWrappedInputDocument = false;
 
   int _extraCounter = 0;
   final Map<String, Completer<Map<String, dynamic>>> _pending = {};
@@ -873,6 +874,70 @@ class TdlibTelegramGateway implements TelegramGateway {
     );
   }
 
+  Map<String, dynamic> _buildInputMessageDocument({
+    required String localPath,
+    required String captionText,
+    required bool wrappedInputDocument,
+  }) {
+    final inputFile = <String, dynamic>{
+      '@type': 'inputFileLocal',
+      'path': localPath,
+    };
+    return <String, dynamic>{
+      '@type': 'inputMessageDocument',
+      'document': wrappedInputDocument
+          ? <String, dynamic>{
+              '@type': 'inputDocument',
+              'document': inputFile,
+              'disable_content_type_detection': true,
+            }
+          : inputFile,
+      if (!wrappedInputDocument) 'disable_content_type_detection': true,
+      'caption': <String, dynamic>{
+        '@type': 'formattedText',
+        'text': captionText,
+      },
+    };
+  }
+
+  bool _needsWrappedInputDocumentError(Object error) {
+    final lower = error.toString().toLowerCase();
+    return lower.contains('inputfile is not specified') ||
+        lower.contains('inputdocument') ||
+        lower.contains('unexpected inputfilelocal');
+  }
+
+  Future<Map<String, dynamic>> _sendWithDocumentSchemaFallback(
+    Map<String, dynamic> Function(Map<String, dynamic> inputMessageContent)
+        buildRequest, {
+    required String localPath,
+    required String captionText,
+  }) async {
+    final primaryContent = _buildInputMessageDocument(
+      localPath: localPath,
+      captionText: captionText,
+      wrappedInputDocument: _useWrappedInputDocument,
+    );
+    try {
+      return await _send(buildRequest(primaryContent));
+    } catch (e) {
+      if (!_useWrappedInputDocument && _needsWrappedInputDocumentError(e)) {
+        _useWrappedInputDocument = true;
+        AppLogger.instance.info(
+          'TDLib',
+          'Switching to wrapped inputDocument schema for TDLib compatibility',
+        );
+        final wrappedContent = _buildInputMessageDocument(
+          localPath: localPath,
+          captionText: captionText,
+          wrappedInputDocument: true,
+        );
+        return await _send(buildRequest(wrappedContent));
+      }
+      rethrow;
+    }
+  }
+
   @override
   Future<int> upsertSavedMessagesIndex({
     required List<int> gzipBytes,
@@ -888,19 +953,8 @@ class TdlibTelegramGateway implements TelegramGateway {
     }
     final tempFile = File(p.join(uploadDir.path, 'tgramdrive_index.v1.db.gz'));
     await tempFile.writeAsBytes(gzipBytes, flush: true);
-
-    final content = {
-      '@type': 'inputMessageDocument',
-      'document': {
-        '@type': 'inputFileLocal',
-        'path': tempFile.path,
-      },
-      'disable_content_type_detection': true,
-      'caption': {
-        '@type': 'formattedText',
-        'text': '#tgramdrive_index v1 (do not delete to keep cross-device folder sync)',
-      },
-    };
+    const captionText =
+        '#tgramdrive_index v1 (do not delete to keep cross-device folder sync)';
 
     try {
       if (existingMessageId != null) {
@@ -909,12 +963,16 @@ class TdlibTelegramGateway implements TelegramGateway {
             'Sync',
             'TDLib editMessageMedia (chatId=$chatId, msgId=$existingMessageId, ${gzipBytes.length} bytes)',
           );
-          final edited = await _send({
-            '@type': 'editMessageMedia',
-            'chat_id': chatId,
-            'message_id': existingMessageId,
-            'input_message_content': content,
-          });
+          final edited = await _sendWithDocumentSchemaFallback(
+            (inputContent) => {
+              '@type': 'editMessageMedia',
+              'chat_id': chatId,
+              'message_id': existingMessageId,
+              'input_message_content': inputContent,
+            },
+            localPath: tempFile.path,
+            captionText: captionText,
+          );
           final committed = await _awaitCommittedMessage(edited);
           final committedId = (committed['id'] as num).toInt();
           AppLogger.instance.info(
@@ -934,15 +992,19 @@ class TdlibTelegramGateway implements TelegramGateway {
         'Sync',
         'TDLib sendMessage (chatId=$chatId, ${gzipBytes.length} bytes)',
       );
-      final sent = await _send({
-        '@type': 'sendMessage',
-        'chat_id': chatId,
-        'options': {
-          '@type': 'messageSendOptions',
-          'disable_notification': true,
+      final sent = await _sendWithDocumentSchemaFallback(
+        (inputContent) => {
+          '@type': 'sendMessage',
+          'chat_id': chatId,
+          'options': {
+            '@type': 'messageSendOptions',
+            'disable_notification': true,
+          },
+          'input_message_content': inputContent,
         },
-        'input_message_content': content,
-      });
+        localPath: tempFile.path,
+        captionText: captionText,
+      );
       final committed = await _awaitCommittedMessage(sent);
       final committedId = (committed['id'] as num).toInt();
       AppLogger.instance.info(
@@ -985,26 +1047,19 @@ class TdlibTelegramGateway implements TelegramGateway {
     void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
     final totalBytes = await File(localPath).length();
-    final sent = await _send({
-      '@type': 'sendMessage',
-      'chat_id': chatId,
-      'options': {
-        '@type': 'messageSendOptions',
-        'disable_notification': true,
-      },
-      'input_message_content': {
-        '@type': 'inputMessageDocument',
-        'document': {
-          '@type': 'inputFileLocal',
-          'path': localPath,
+    final sent = await _sendWithDocumentSchemaFallback(
+      (inputContent) => {
+        '@type': 'sendMessage',
+        'chat_id': chatId,
+        'options': {
+          '@type': 'messageSendOptions',
+          'disable_notification': true,
         },
-        'disable_content_type_detection': true,
-        'caption': {
-          '@type': 'formattedText',
-          'text': caption ?? fileName,
-        },
+        'input_message_content': inputContent,
       },
-    });
+      localPath: localPath,
+      captionText: caption ?? fileName,
+    );
     final committed = await _awaitCommittedMessage(sent);
     onProgress?.call(totalBytes, totalBytes);
     final doc = committed['content']?['document'] as Map<String, dynamic>?;
