@@ -321,7 +321,9 @@ jobs:
         shell: bash
         run: |
           git clone --depth 1 --branch "${{ env.TDLIB_LINUX_TAG }}" https://github.com/tdlib/td.git /tmp/td
-          cmake -S /tmp/td -B /tmp/td/build -DCMAKE_BUILD_TYPE=Release
+          cmake -S /tmp/td -B /tmp/td/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5
           cmake --build /tmp/td/build --target tdjson -j"$(nproc)"
           mkdir -p .tdlib-cache/lib
           cp -a /tmp/td/build/libtdjson.so* .tdlib-cache/lib/
