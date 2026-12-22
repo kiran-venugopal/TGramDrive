@@ -64,7 +64,22 @@ final class IncomingRouterBridge {
     return true
   }
 
+  private func isPrivateAppFile(_ url: URL) -> Bool {
+    let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+    let homeURL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+      .standardizedFileURL
+      .resolvingSymlinksInPath()
+    let protectedDirs = [
+      homeURL.appendingPathComponent("Library", isDirectory: true).path,
+      homeURL.appendingPathComponent("Documents", isDirectory: true).path,
+    ]
+    return protectedDirs.contains { resolved == $0 || resolved.hasPrefix($0 + "/") }
+  }
+
   private func copyFileToShareCache(_ url: URL) -> String? {
+    guard url.isFileURL, !isPrivateAppFile(url) else {
+      return nil
+    }
     let hasAccess = url.startAccessingSecurityScopedResource()
     defer {
       if hasAccess {
@@ -78,14 +93,27 @@ final class IncomingRouterBridge {
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     do {
       try fm.createDirectory(at: batchDir, withIntermediateDirectories: true)
-      let name = url.lastPathComponent.isEmpty ? "shared_\(Int(Date().timeIntervalSince1970))" : url.lastPathComponent
-      let dest = batchDir.appendingPathComponent(name)
+      let rawName = url.lastPathComponent
+        .replacingOccurrences(of: "/", with: "_")
+        .replacingOccurrences(of: "\\", with: "_")
+        .replacingOccurrences(of: "\u{0}", with: "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let name = (rawName.isEmpty || rawName == "." || rawName == "..")
+        ? "shared_\(Int(Date().timeIntervalSince1970))"
+        : rawName
+      let dest = batchDir.appendingPathComponent(name).standardizedFileURL
+      let batchPrefix = batchDir.standardizedFileURL.path + "/"
+      guard dest.path.hasPrefix(batchPrefix) else {
+        try? fm.removeItem(at: batchDir)
+        return nil
+      }
       if fm.fileExists(atPath: dest.path) {
         try fm.removeItem(at: dest)
       }
       try fm.copyItem(at: url, to: dest)
       return dest.path
     } catch {
+      try? fm.removeItem(at: batchDir)
       return nil
     }
   }

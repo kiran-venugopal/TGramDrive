@@ -137,6 +137,20 @@ class AppReleaseService {
     return (core: core, preRelease: preRelease);
   }
 
+  /// Returns true only when [rawUrl] uses HTTPS and points to the official
+  /// GitHub repository release pages or GitHub release asset storage.
+  static bool isTrustedReleaseUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.scheme.toLowerCase() != 'https') return false;
+    final host = uri.host.toLowerCase();
+    if (host == 'github.com') {
+      final path = uri.path.toLowerCase();
+      final repoPrefix = '/${repositorySlug.toLowerCase()}/releases';
+      return path == repoPrefix || path.startsWith('$repoPrefix/');
+    }
+    return host == 'objects.githubusercontent.com';
+  }
+
   static Future<GitHubReleaseCheckResult> checkLatestRelease({
     http.Client? client,
     String? currentVersionOverride,
@@ -165,8 +179,10 @@ class AppReleaseService {
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       final latestTag = (data['tag_name'] as String? ?? '').trim();
       final releaseName = (data['name'] as String? ?? latestTag).trim();
-      final releaseUrl =
+      final rawReleaseUrl =
           (data['html_url'] as String? ?? releasesPageUrl).trim();
+      final releaseUrl =
+          isTrustedReleaseUrl(rawReleaseUrl) ? rawReleaseUrl : releasesPageUrl;
       final publishedAtRaw = data['published_at'] as String?;
       final publishedAt =
           publishedAtRaw != null ? DateTime.tryParse(publishedAtRaw) : null;
@@ -223,7 +239,10 @@ class AppReleaseService {
       for (final asset in assets) {
         final name = asset['name'] as String?;
         final url = asset['browser_download_url'] as String?;
-        if (name != null && url != null && name.endsWith(suffix)) {
+        if (name != null &&
+            url != null &&
+            name.endsWith(suffix) &&
+            isTrustedReleaseUrl(url)) {
           return (name: name, url: url);
         }
       }

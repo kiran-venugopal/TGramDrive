@@ -38,17 +38,17 @@ void main() {
               {
                 'name': 'tgramdrive-v1.2.0-android-universal.apk',
                 'browser_download_url':
-                    'https://example.com/tgramdrive-v1.2.0-android-universal.apk',
+                    'https://github.com/kiran-venugopal/TGramDrive/releases/download/v1.2.0/tgramdrive-v1.2.0-android-universal.apk',
               },
               {
                 'name': 'tgramdrive-v1.2.0-android-arm64-v8a.apk',
                 'browser_download_url':
-                    'https://example.com/tgramdrive-v1.2.0-android-arm64-v8a.apk',
+                    'https://github.com/kiran-venugopal/TGramDrive/releases/download/v1.2.0/tgramdrive-v1.2.0-android-arm64-v8a.apk',
               },
               {
                 'name': 'tgramdrive-v1.2.0-macos.zip',
                 'browser_download_url':
-                    'https://example.com/tgramdrive-v1.2.0-macos.zip',
+                    'https://github.com/kiran-venugopal/TGramDrive/releases/download/v1.2.0/tgramdrive-v1.2.0-macos.zip',
               },
             ],
           }),
@@ -79,6 +79,69 @@ void main() {
 
       expect(macResult.hasUpdate, isFalse);
       expect(macResult.recommendedAssetName, 'tgramdrive-v1.2.0-macos.zip');
+    });
+
+    test('rejects untrusted release and asset URLs', () async {
+      expect(
+        AppReleaseService.isTrustedReleaseUrl(
+          'https://github.com/kiran-venugopal/TGramDrive/releases/tag/v1.2.0',
+        ),
+        isTrue,
+      );
+      expect(
+        AppReleaseService.isTrustedReleaseUrl(
+          'https://objects.githubusercontent.com/github-production-release-asset/123',
+        ),
+        isTrue,
+      );
+      expect(
+        AppReleaseService.isTrustedReleaseUrl(
+          'http://github.com/kiran-venugopal/TGramDrive/releases/tag/v1.2.0',
+        ),
+        isFalse,
+      );
+      expect(
+        AppReleaseService.isTrustedReleaseUrl(
+          'https://evil.example.com/kiran-venugopal/TGramDrive/releases/tag/v1.2.0',
+        ),
+        isFalse,
+      );
+      expect(
+        AppReleaseService.isTrustedReleaseUrl(
+          'https://github.com/other-org/other-repo/releases/download/v1/app.apk',
+        ),
+        isFalse,
+      );
+      expect(
+        AppReleaseService.isTrustedReleaseUrl('javascript:alert(1)'),
+        isFalse,
+      );
+
+      final mockClient = MockClient((_) async {
+        return http.Response(
+          jsonEncode({
+            'tag_name': 'v1.2.0',
+            'name': 'Spoofed',
+            'html_url': 'https://evil.example.com/phish',
+            'assets': [
+              {
+                'name': 'tgramdrive-v1.2.0-android-arm64-v8a.apk',
+                'browser_download_url': 'https://evil.example.com/malware.apk',
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final result = await AppReleaseService.checkLatestRelease(
+        client: mockClient,
+        currentVersionOverride: '1.0.0',
+        platformOverride: TargetPlatform.android,
+        isWebOverride: false,
+      );
+      expect(result.releaseUrl, AppReleaseService.releasesPageUrl);
+      expect(result.recommendedAssetUrl, isNull);
     });
 
     test('checkLatestRelease throws on non-200 status', () async {
