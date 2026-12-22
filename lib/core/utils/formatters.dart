@@ -361,8 +361,28 @@ class Formatters {
   static bool isValidNodeName(String name) {
     final trimmed = name.trim();
     if (trimmed.isEmpty) return false;
-    if (trimmed.contains('/') || trimmed.contains('\u0000')) return false;
+    if (trimmed.contains('/') ||
+        trimmed.contains('\\') ||
+        RegExp(r'[\x00-\x1F\x7F]').hasMatch(trimmed)) {
+      return false;
+    }
     if (trimmed == '.' || trimmed == '..') return false;
     return true;
+  }
+
+  /// Strips directory components and unsafe filesystem/header characters from [raw].
+  static String sanitizeFileName(String raw, {String fallback = 'file'}) {
+    final base = raw
+        .split(RegExp(r'[/\\]'))
+        .last
+        .replaceAll(RegExp(r'[\x00-\x1F\x7F:]'), '_')
+        .trim();
+    if (base.isEmpty || base == '.' || base == '..') {
+      return fallback;
+    }
+    if (base.length > 200) {
+      return base.substring(0, 200);
+    }
+    return base;
   }
 }

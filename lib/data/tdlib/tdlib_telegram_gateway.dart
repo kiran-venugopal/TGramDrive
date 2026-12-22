@@ -11,6 +11,7 @@ import 'package:path/path.dart' as p;
 import '../../core/config/telegram_config.dart';
 import '../../core/utils/app_logger.dart';
 import '../../core/utils/flood_wait.dart';
+import '../../core/utils/formatters.dart';
 import '../models/auth_state.dart';
 import '../models/source_channel.dart';
 import 'tdlib_ffi.dart';
@@ -944,13 +945,11 @@ class TdlibTelegramGateway implements TelegramGateway {
     int? existingMessageId,
   }) async {
     final chatId = await _savedMessagesChatId();
-    final uploadDir = Directory(p.join(
-      _tdlibDir ?? Directory.systemTemp.path,
-      'sync_tmp_${DateTime.now().microsecondsSinceEpoch}',
-    ));
-    if (!await uploadDir.exists()) {
-      await uploadDir.create(recursive: true);
+    final parentDir = Directory(_tdlibDir ?? Directory.systemTemp.path);
+    if (!await parentDir.exists()) {
+      await parentDir.create(recursive: true);
     }
+    final uploadDir = await parentDir.createTemp('sync_tmp_');
     final tempFile = File(p.join(uploadDir.path, 'tgramdrive_index.v1.db.gz'));
     await tempFile.writeAsBytes(gzipBytes, flush: true);
     const captionText =
@@ -1091,25 +1090,33 @@ class TdlibTelegramGateway implements TelegramGateway {
     String? caption,
     void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
-    final tempDir = Directory(_tdlibDir ?? Directory.systemTemp.path);
-    if (!await tempDir.exists()) {
-      await tempDir.create(recursive: true);
+    final parentDir = Directory(_tdlibDir ?? Directory.systemTemp.path);
+    if (!await parentDir.exists()) {
+      await parentDir.create(recursive: true);
     }
-    final tmp = File(p.join(
-      tempDir.path,
-      'upload_${DateTime.now().millisecondsSinceEpoch}_$fileName',
-    ));
+    final uploadDir = await parentDir.createTemp('upload_tmp_');
+    final safeName = Formatters.sanitizeFileName(fileName, fallback: 'upload');
+    final destPath = p.normalize(p.join(uploadDir.path, safeName));
+    if (!p.isWithin(p.normalize(uploadDir.path), destPath)) {
+      await uploadDir.delete(recursive: true);
+      throw ArgumentError('Invalid upload file name: "$fileName"');
+    }
+    final tmp = File(destPath);
     await tmp.writeAsBytes(bytes, flush: true);
     try {
       return await uploadDocument(
         chatId: chatId,
         localPath: tmp.path,
-        fileName: fileName,
+        fileName: safeName,
         caption: caption,
         onProgress: onProgress,
       );
     } finally {
-      if (await tmp.exists()) await tmp.delete();
+      try {
+        if (await uploadDir.exists()) {
+          await uploadDir.delete(recursive: true);
+        }
+      } catch (_) {}
     }
   }
 

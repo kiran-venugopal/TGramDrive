@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Locale;
 
+import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -246,6 +248,65 @@ void main() {
       expect(rootNames, contains('SharedFolder'));
       expect(rootNames, contains('SharedFolder (Conflict Copy)'));
       expect(rootNames, contains('LocalOnlyFolder'));
+    });
+
+    test('Formatters rejects backslashes/control chars and sanitizes filenames', () {
+      expect(Formatters.isValidNodeName(r'bad\name'), isFalse);
+      expect(Formatters.isValidNodeName('bad\r\nname'), isFalse);
+      expect(Formatters.isValidNodeName('bad\x00name'), isFalse);
+      expect(Formatters.isValidNodeName('.'), isFalse);
+      expect(Formatters.isValidNodeName('..'), isFalse);
+      expect(Formatters.sanitizeFileName('../../etc/passwd'), 'passwd');
+      expect(Formatters.sanitizeFileName(r'C:\Windows\foo:bar.txt'), 'foo_bar.txt');
+      expect(Formatters.sanitizeFileName('..', fallback: 'safe'), 'safe');
+      expect(Formatters.sanitizeFileName('bad\r\nname.pdf'), 'bad__name.pdf');
+    });
+
+    test('mergeCompressedSnapshot validates format, sanitizes node names, and prevents self-parent cycles', () {
+      // Invalid format must be rejected
+      final badPayload = const GZipEncoder().encode(
+        utf8.encode(jsonEncode({'format': 'unexpected.v9', 'fs_nodes': []})),
+      );
+      expect(() => db.mergeCompressedSnapshot(badPayload), throwsFormatException);
+
+      // Oversized gzip decompression must be rejected before exhausting memory
+      final bigZeroes = List<int>.filled(
+        LocalDatabase.maxSnapshotDecompressedBytes + 1024,
+        0,
+      );
+      final gzipBomb = const GZipEncoder().encode(bigZeroes);
+      expect(() => db.mergeCompressedSnapshot(gzipBomb), throwsA(anything));
+
+      // Tampered snapshot with traversal node name and self-parenting ID is sanitized
+      final tampered = const GZipEncoder().encode(
+        utf8.encode(jsonEncode({
+          'format': 'tgramdrive_index.v1',
+          'revision': 5,
+          'mounted_sources': [],
+          'tags': [],
+          'fs_nodes': [
+            {
+              'id': 'self_loop_1',
+              'parent_id': 'self_loop_1',
+              'name': '../../evil\r\nfolder',
+              'is_folder': 1,
+              'size_bytes': 0,
+              'created_at': 1000,
+              'updated_at': 1000,
+            }
+          ],
+          'backing_messages': [],
+          'node_tags': [],
+        })),
+      );
+      db.mergeCompressedSnapshot(tampered);
+      final node = db.getNodeById('self_loop_1');
+      expect(node, isNotNull);
+      expect(node!.parentId, isNull);
+      expect(node.name, isNot(contains('..')));
+      expect(node.name, isNot(contains('/')));
+      expect(node.name, isNot(contains('\r')));
+      expect(node.name, isNot(contains('\n')));
     });
   });
 

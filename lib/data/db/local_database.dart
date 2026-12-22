@@ -1186,132 +1186,135 @@ class LocalDatabase {
     return const GZipEncoder().encode(utf8Bytes);
   }
 
+  /// Maximum allowed decompressed size (64 MB) for `tgramdrive_index.v1.db.gz`
+  /// snapshots to defend against gzip-bomb memory exhaustion.
+  static const int maxSnapshotDecompressedBytes = 64 * 1024 * 1024;
+
   /// Hydrates or merges a downloaded `tgramdrive_index.v1.db.gz` snapshot using
   /// revision comparison and Last-Write-Wins per node UUID with `(Conflict Copy)`
   /// preservation on folder naming collisions (PRD FR-3.4 Scenario C).
   void mergeCompressedSnapshot(List<int> gzipBytes) {
-    final decodedBytes = const GZipDecoder().decodeBytes(gzipBytes);
+    final decodedBytes = const GZipDecoder().decodeBytes(
+      gzipBytes,
+      verify: true,
+      maxOutputSize: maxSnapshotDecompressedBytes,
+    );
     final decoded = utf8.decode(decodedBytes);
-    final data = jsonDecode(decoded) as Map<String, dynamic>;
+    final parsed = jsonDecode(decoded);
+    if (parsed is! Map<String, dynamic>) {
+      throw const FormatException('Invalid snapshot payload: expected JSON object.');
+    }
+    final data = parsed;
+    final format = data['format'] as String?;
+    if (format != 'tgramdrive_index.v1') {
+      throw FormatException('Unsupported snapshot format: "$format".');
+    }
     final remoteRevision = (data['revision'] as num?)?.toInt() ?? 0;
     final localRev = revision;
 
-    _inTransaction(() {
-      final remoteSources =
-          (data['mounted_sources'] as List<dynamic>? ?? const []);
-      for (final raw in remoteSources) {
-        final r = raw as Map<String, dynamic>;
-        db.execute(
-          '''
-          INSERT INTO mounted_sources(
-            chat_id, access_hash, title, source_type, can_post, can_delete,
-            member_count, file_count_hint, last_indexed_msg_id, is_active, added_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(chat_id) DO UPDATE SET
-            title = excluded.title,
-            can_post = excluded.can_post,
-            can_delete = excluded.can_delete,
-            is_active = excluded.is_active
-          ''',
-          [
-            r['chat_id'],
-            r['access_hash'] ?? 0,
-            r['title'],
-            r['source_type'] ?? 'channel',
-            r['can_post'] ?? 0,
-            r['can_delete'] ?? 0,
-            r['member_count'] ?? 0,
-            r['file_count_hint'] ?? 0,
-            r['last_indexed_msg_id'] ?? 0,
-            r['is_active'] ?? 1,
-            r['added_at'] ?? DateTime.now().millisecondsSinceEpoch,
-          ],
-        );
-      }
+    // SQLite ignores `PRAGMA foreign_keys = OFF` inside an active transaction,
+    // so toggle it around `_inTransaction` and always restore it in `finally`.
+    db.execute('PRAGMA foreign_keys = OFF;');
+    try {
+      _inTransaction(() {
+        final remoteSources =
+            (data['mounted_sources'] as List<dynamic>? ?? const []);
+        for (final raw in remoteSources) {
+          if (raw is! Map<String, dynamic>) continue;
+          final r = raw;
+          db.execute(
+            '''
+            INSERT INTO mounted_sources(
+              chat_id, access_hash, title, source_type, can_post, can_delete,
+              member_count, file_count_hint, last_indexed_msg_id, is_active, added_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+              title = excluded.title,
+              can_post = excluded.can_post,
+              can_delete = excluded.can_delete,
+              is_active = excluded.is_active
+            ''',
+            [
+              r['chat_id'],
+              r['access_hash'] ?? 0,
+              r['title'],
+              r['source_type'] ?? 'channel',
+              r['can_post'] ?? 0,
+              r['can_delete'] ?? 0,
+              r['member_count'] ?? 0,
+              r['file_count_hint'] ?? 0,
+              r['last_indexed_msg_id'] ?? 0,
+              r['is_active'] ?? 1,
+              r['added_at'] ?? DateTime.now().millisecondsSinceEpoch,
+            ],
+          );
+        }
 
-      final remoteTags = (data['tags'] as List<dynamic>? ?? const []);
-      for (final raw in remoteTags) {
-        final t = raw as Map<String, dynamic>;
-        db.execute(
-          '''
-          INSERT INTO tags(id, name, color_hex) VALUES (?, ?, ?)
-          ON CONFLICT(id) DO UPDATE SET name = excluded.name, color_hex = excluded.color_hex
-          ''',
-          [t['id'], t['name'], t['color_hex']],
-        );
-      }
-
-      // Topological / folder-first insert so parent_id FKs resolve cleanly
-      final remoteNodes = (data['fs_nodes'] as List<dynamic>? ?? const [])
-          .cast<Map<String, dynamic>>()
-          .toList()
-        ..sort((a, b) {
-          final af = (a['is_folder'] as int? ?? 0);
-          final bf = (b['is_folder'] as int? ?? 0);
-          if (af != bf) return bf.compareTo(af);
-          return ((a['created_at'] as int?) ?? 0)
-              .compareTo((b['created_at'] as int?) ?? 0);
-        });
-
-      // Insert with FK checks temporarily disabled during bulk merge, then verify
-      db.execute('PRAGMA foreign_keys = OFF;');
-      for (final n in remoteNodes) {
-        final id = n['id'] as String;
-        final remoteUpdated = (n['updated_at'] as num?)?.toInt() ?? 0;
-        final existing = db.select(
-          'SELECT updated_at, name, parent_id, is_folder FROM fs_nodes WHERE id = ?',
-          [id],
-        );
-        if (existing.isEmpty) {
-          var nodeName = n['name'] as String;
-          final parentId = n['parent_id'] as String?;
-          final isFolder = (n['is_folder'] as int? ?? 0) == 1;
-          if (isFolder &&
-              siblingNameExists(parentId: parentId, name: nodeName)) {
-            nodeName = '$nodeName (Conflict Copy)';
+        final remoteTags = (data['tags'] as List<dynamic>? ?? const []);
+        for (final raw in remoteTags) {
+          if (raw is! Map<String, dynamic>) continue;
+          final t = raw;
+          final tagId = t['id'] as String?;
+          final tagName = t['name'] as String?;
+          if (tagId == null || tagId.isEmpty || tagName == null || tagName.trim().isEmpty) {
+            continue;
           }
           db.execute(
             '''
-            INSERT INTO fs_nodes(
-              id, parent_id, source_chat_id, name, is_folder, mime_type,
-              size_bytes, sha256, is_starred, is_offline_pinned, is_trashed,
-              trashed_at, is_missing_on_telegram, note, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tags(id, name, color_hex) VALUES (?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name = excluded.name, color_hex = excluded.color_hex
             ''',
-            [
-              id,
-              parentId,
-              n['source_chat_id'],
-              nodeName,
-              n['is_folder'] ?? 0,
-              n['mime_type'],
-              n['size_bytes'] ?? 0,
-              n['sha256'],
-              n['is_starred'] ?? 0,
-              n['is_offline_pinned'] ?? 0,
-              n['is_trashed'] ?? 0,
-              n['trashed_at'],
-              n['is_missing_on_telegram'] ?? 0,
-              n['note'],
-              n['created_at'] ?? remoteUpdated,
-              remoteUpdated,
-            ],
+            [tagId, tagName.trim(), t['color_hex'] ?? '#4D8EFF'],
           );
-        } else {
-          final localUpdated = (existing.first['updated_at'] as int?) ?? 0;
-          if (remoteUpdated > localUpdated) {
+        }
+
+        // Topological / folder-first insert so parent_id FKs resolve cleanly
+        final remoteNodes = (data['fs_nodes'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList()
+          ..sort((a, b) {
+            final af = (a['is_folder'] as int? ?? 0);
+            final bf = (b['is_folder'] as int? ?? 0);
+            if (af != bf) return bf.compareTo(af);
+            return ((a['created_at'] as int?) ?? 0)
+                .compareTo((b['created_at'] as int?) ?? 0);
+          });
+
+        for (final n in remoteNodes) {
+          final id = n['id'] as String?;
+          final rawName = n['name'] as String?;
+          if (id == null || id.isEmpty || rawName == null) continue;
+          final safeBaseName = Formatters.isValidNodeName(rawName)
+              ? rawName.trim()
+              : Formatters.sanitizeFileName(rawName, fallback: 'item_$id');
+          final rawParentId = n['parent_id'] as String?;
+          final parentId = rawParentId == id ? null : rawParentId;
+          final remoteUpdated = (n['updated_at'] as num?)?.toInt() ?? 0;
+          final existing = db.select(
+            'SELECT updated_at, name, parent_id, is_folder FROM fs_nodes WHERE id = ?',
+            [id],
+          );
+          if (existing.isEmpty) {
+            var nodeName = safeBaseName;
+            final isFolder = (n['is_folder'] as int? ?? 0) == 1;
+            if (isFolder &&
+                siblingNameExists(parentId: parentId, name: nodeName)) {
+              nodeName = '$nodeName (Conflict Copy)';
+            }
             db.execute(
               '''
-              UPDATE fs_nodes SET
-                parent_id = ?, source_chat_id = ?, name = ?, mime_type = ?,
-                size_bytes = ?, sha256 = ?, is_starred = ?, is_offline_pinned = ?,
-                is_trashed = ?, trashed_at = ?, note = ?, updated_at = ?
-              WHERE id = ?
+              INSERT INTO fs_nodes(
+                id, parent_id, source_chat_id, name, is_folder, mime_type,
+                size_bytes, sha256, is_starred, is_offline_pinned, is_trashed,
+                trashed_at, is_missing_on_telegram, note, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ''',
               [
-                n['parent_id'],
+                id,
+                parentId,
                 n['source_chat_id'],
-                n['name'],
+                nodeName,
+                n['is_folder'] ?? 0,
                 n['mime_type'],
                 n['size_bytes'] ?? 0,
                 n['sha256'],
@@ -1319,43 +1322,75 @@ class LocalDatabase {
                 n['is_offline_pinned'] ?? 0,
                 n['is_trashed'] ?? 0,
                 n['trashed_at'],
+                n['is_missing_on_telegram'] ?? 0,
                 n['note'],
+                n['created_at'] ?? remoteUpdated,
                 remoteUpdated,
-                id,
               ],
             );
+          } else {
+            final localUpdated = (existing.first['updated_at'] as int?) ?? 0;
+            if (remoteUpdated > localUpdated) {
+              db.execute(
+                '''
+                UPDATE fs_nodes SET
+                  parent_id = ?, source_chat_id = ?, name = ?, mime_type = ?,
+                  size_bytes = ?, sha256 = ?, is_starred = ?, is_offline_pinned = ?,
+                  is_trashed = ?, trashed_at = ?, note = ?, updated_at = ?
+                WHERE id = ?
+                ''',
+                [
+                  parentId,
+                  n['source_chat_id'],
+                  safeBaseName,
+                  n['mime_type'],
+                  n['size_bytes'] ?? 0,
+                  n['sha256'],
+                  n['is_starred'] ?? 0,
+                  n['is_offline_pinned'] ?? 0,
+                  n['is_trashed'] ?? 0,
+                  n['trashed_at'],
+                  n['note'],
+                  remoteUpdated,
+                  id,
+                ],
+              );
+            }
           }
         }
-      }
 
-      final remoteBacking =
-          (data['backing_messages'] as List<dynamic>? ?? const []);
-      for (final raw in remoteBacking) {
-        final b = raw as Map<String, dynamic>;
-        db.execute(
-          '''
-          INSERT OR REPLACE INTO backing_messages(node_id, chat_id, message_id, telegram_file_id)
-          VALUES (?, ?, ?, ?)
-          ''',
-          [b['node_id'], b['chat_id'], b['message_id'], b['telegram_file_id']],
-        );
-      }
+        final remoteBacking =
+            (data['backing_messages'] as List<dynamic>? ?? const []);
+        for (final raw in remoteBacking) {
+          if (raw is! Map<String, dynamic>) continue;
+          final b = raw;
+          db.execute(
+            '''
+            INSERT OR REPLACE INTO backing_messages(node_id, chat_id, message_id, telegram_file_id)
+            VALUES (?, ?, ?, ?)
+            ''',
+            [b['node_id'], b['chat_id'], b['message_id'], b['telegram_file_id']],
+          );
+        }
 
-      final remoteNodeTags = (data['node_tags'] as List<dynamic>? ?? const []);
-      for (final raw in remoteNodeTags) {
-        final nt = raw as Map<String, dynamic>;
-        db.execute(
-          'INSERT OR IGNORE INTO node_tags(node_id, tag_id) VALUES (?, ?)',
-          [nt['node_id'], nt['tag_id']],
-        );
-      }
+        final remoteNodeTags = (data['node_tags'] as List<dynamic>? ?? const []);
+        for (final raw in remoteNodeTags) {
+          if (raw is! Map<String, dynamic>) continue;
+          final nt = raw;
+          db.execute(
+            'INSERT OR IGNORE INTO node_tags(node_id, tag_id) VALUES (?, ?)',
+            [nt['node_id'], nt['tag_id']],
+          );
+        }
+
+        final maxRev = remoteRevision > localRev ? remoteRevision : localRev;
+        setMeta('revision', maxRev.toString());
+        setMeta('base_revision', maxRev.toString());
+        setMeta('updated_at', DateTime.now().millisecondsSinceEpoch.toString());
+      });
+    } finally {
       db.execute('PRAGMA foreign_keys = ON;');
-
-      final maxRev = remoteRevision > localRev ? remoteRevision : localRev;
-      setMeta('revision', maxRev.toString());
-      setMeta('base_revision', maxRev.toString());
-      setMeta('updated_at', DateTime.now().millisecondsSinceEpoch.toString());
-    });
+    }
 
     rebuildFtsIndex();
   }

@@ -558,6 +558,8 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     _thumbInFlight.clear();
     _previewCache.clear();
     _previewInFlight.clear();
+    _senderInfoCache.clear();
+    _senderInfoInFlight.clear();
     state = const WorkspaceState();
   }
 
