@@ -22,6 +22,7 @@ extension type _WebStreamBridge._(JSObject _) implements JSObject {
     String mimeType,
   );
   external String createBlobUrl(JSUint8Array uint8Bytes, String mimeType);
+  external JSPromise<JSBoolean> clearStreams();
 }
 
 class WebStreamServerAdapter implements StreamServerAdapter {
@@ -65,7 +66,11 @@ class WebStreamServerAdapter implements StreamServerAdapter {
   }
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop() async {
+    try {
+      await _bridge.clearStreams().toDart;
+    } catch (_) {}
+  }
 }
 
 StreamServerAdapter createStreamServer(
