@@ -32,7 +32,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   FLUTTER_VERSION: '3.50.1'
@@ -319,8 +319,10 @@ jobs:
       - name: Build libtdjson.so (if cache miss)
         if: steps.tdlib-cache.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          TDLIB_LINUX_REF: ${{ env.TDLIB_LINUX_REF }}
         run: |
-          git clone --depth 1 --branch "${{ env.TDLIB_LINUX_REF }}" https://github.com/tdlib/td.git /tmp/td
+          git clone --depth 1 --branch "$TDLIB_LINUX_REF" https://github.com/tdlib/td.git /tmp/td
           cmake -S /tmp/td -B /tmp/td/build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5
@@ -567,6 +569,8 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
+    permissions:
+      contents: write
     needs:
       - prepare
       - build-android

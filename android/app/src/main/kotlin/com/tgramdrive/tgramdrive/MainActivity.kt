@@ -142,7 +142,28 @@ class MainActivity : FlutterFragmentActivity() {
         appLinkChannel?.invokeMethod("onAppLink", link)
     }
 
+    private fun isPrivateAppUri(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase()
+        if (scheme == "file") {
+            val rawPath = uri.path ?: return true
+            return try {
+                val target = File(rawPath).canonicalPath
+                val dataDir = File(applicationInfo.dataDir).canonicalPath
+                target == dataDir || target.startsWith(dataDir + File.separator)
+            } catch (_: Exception) {
+                true
+            }
+        }
+        if (scheme == "content") {
+            val authority = uri.authority?.lowercase() ?: return false
+            val pkg = packageName.lowercase()
+            return authority == pkg || authority.startsWith("$pkg.")
+        }
+        return true
+    }
+
     private fun copyUriToShareCache(uri: Uri): String? {
+        if (isPrivateAppUri(uri)) return null
         return try {
             val rawName = resolveDisplayName(uri) ?: "shared_${System.currentTimeMillis()}"
             val safeName = ensureSafeFileName(rawName, uri)
@@ -150,11 +171,20 @@ class MainActivity : FlutterFragmentActivity() {
                 mkdirs()
             }
             val destFile = File(batchDir, safeName)
+            val canonicalBatch = batchDir.canonicalPath
+            val canonicalDest = destFile.canonicalPath
+            if (!canonicalDest.startsWith(canonicalBatch + File.separator)) {
+                batchDir.deleteRecursively()
+                return null
+            }
             contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output)
                 }
-            } ?: return null
+            } ?: run {
+                batchDir.deleteRecursively()
+                return null
+            }
             destFile.absolutePath
         } catch (_: Exception) {
             null
@@ -163,9 +193,9 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun ensureSafeFileName(rawName: String, uri: Uri): String {
         val base = rawName.substringAfterLast('/').substringAfterLast('\\')
-            .replace("\u0000", "")
+            .replace(Regex("[\\u0000-\\u001F\\u007F:]"), "_")
             .trim()
-            .ifEmpty { "shared_${System.currentTimeMillis()}" }
+            .let { if (it.isEmpty() || it == "." || it == "..") "shared_${System.currentTimeMillis()}" else it }
 
         if (base.contains('.')) {
             return base

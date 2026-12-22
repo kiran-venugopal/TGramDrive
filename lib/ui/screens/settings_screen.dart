@@ -66,8 +66,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _openExternalUrl(String url) async {
+    if (!AppReleaseService.isTrustedReleaseUrl(url)) return;
     final uri = Uri.tryParse(url);
-    if (uri == null) return;
+    if (uri == null || uri.scheme.toLowerCase() != 'https') return;
     await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
