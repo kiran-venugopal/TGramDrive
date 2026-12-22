@@ -22,10 +22,32 @@
     return run;
   }
 
+  function safeInlineMime(rawMime) {
+    const base = String(rawMime || '').split(';')[0].trim().toLowerCase();
+    const isSafe =
+      base &&
+      base !== 'image/svg+xml' &&
+      (base.startsWith('video/') ||
+        base.startsWith('audio/') ||
+        base.startsWith('image/') ||
+        base === 'application/pdf' ||
+        base === 'application/vnd.rn-realmedia-vbr' ||
+        base === 'application/mxf');
+    return isSafe ? base : 'application/octet-stream';
+  }
+
+  function sanitizeDownloadFileName(rawName) {
+    const base = String(rawName || 'download')
+      .replace(/[\x00-\x1F\x7F/\\:]/g, '_')
+      .trim();
+    if (!base || base === '.' || base === '..') return 'download';
+    return base;
+  }
+
   // Register Service Worker for zero-backend 206 Partial Content streaming
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker
-      .register('stream_sw.js?v=6')
+      .register('stream_sw.js?v=7')
       .then((reg) => reg.update().catch(() => {}))
       .catch(() => {});
     navigator.serviceWorker.addEventListener('message', async (event) => {
@@ -734,6 +756,7 @@
     },
 
     async resetTdDatabase() {
+      await this.clearStreams();
       for (const [id, client] of clients.entries()) {
         clients.delete(id);
         pendingMessageSends.delete(id);
@@ -770,7 +793,7 @@
         messageId,
         telegramFileId,
         sizeBytes,
-        mimeType,
+        mimeType: safeInlineMime(mimeType),
       };
       activeStreamMetas.set(nodeId, meta);
       const hasController = await waitForSwController(2000);
@@ -792,6 +815,29 @@
         }
       } catch (_) {}
       return false;
+    },
+
+    async clearStreams() {
+      activeStreamMetas.clear();
+      if (!('serviceWorker' in navigator)) return true;
+      try {
+        const reg = await navigator.serviceWorker.ready;
+        const worker = navigator.serviceWorker.controller || (reg && reg.active);
+        if (worker) {
+          await new Promise((resolve) => {
+            const channel = new MessageChannel();
+            const timer = setTimeout(() => resolve(true), 800);
+            channel.port1.onmessage = () => {
+              clearTimeout(timer);
+              resolve(true);
+            };
+            worker.postMessage({ type: 'clear_streams' }, [channel.port2]);
+          });
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
     },
 
     async putCacheBlob(key, uint8Bytes) {
@@ -825,15 +871,16 @@
     },
 
     createBlobUrl(uint8Bytes, mimeType) {
-      const blob = new Blob([uint8Bytes], { type: mimeType || 'application/octet-stream' });
+      const blob = new Blob([uint8Bytes], { type: safeInlineMime(mimeType) });
       return URL.createObjectURL(blob);
     },
 
     triggerBrowserDownload(fileName, uint8Bytes, mimeType) {
-      const url = this.createBlobUrl(uint8Bytes, mimeType);
+      const blob = new Blob([uint8Bytes], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = fileName || 'download';
+      a.download = sanitizeDownloadFileName(fileName);
       a.style.display = 'none';
       document.body.appendChild(a);
       a.click();

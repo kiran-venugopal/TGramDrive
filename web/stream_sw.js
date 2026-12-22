@@ -10,16 +10,63 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+function sanitizeStreamMime(rawMime) {
+  const base = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  const isSafe =
+    base &&
+    base !== 'image/svg+xml' &&
+    (base.startsWith('video/') ||
+      base.startsWith('audio/') ||
+      base.startsWith('image/') ||
+      base === 'application/pdf' ||
+      base === 'application/vnd.rn-realmedia-vbr' ||
+      base === 'application/mxf');
+  return isSafe
+    ? { mimeType: base, safeInline: true }
+    : { mimeType: 'application/octet-stream', safeInline: false };
+}
+
+function applySecurityHeaders(headers, mimeType) {
+  const info = sanitizeStreamMime(mimeType);
+  headers['Content-Type'] = info.mimeType;
+  headers['X-Content-Type-Options'] = 'nosniff';
+  headers['Content-Security-Policy'] = 'sandbox';
+  headers['Referrer-Policy'] = 'no-referrer';
+  headers['Cache-Control'] = 'no-store';
+  if (!info.safeInline) {
+    headers['Content-Disposition'] = 'attachment';
+  }
+}
+
 self.addEventListener('message', (event) => {
   const data = event.data;
   if (!data) return;
+  if (data.type === 'clear_streams') {
+    registeredStreams.clear();
+    if (event.ports && event.ports[0]) {
+      event.ports[0].postMessage({ ok: true });
+    }
+    return;
+  }
   if (data.type === 'register_stream') {
+    if (
+      typeof data.nodeId !== 'string' ||
+      data.nodeId.length === 0 ||
+      !Number.isFinite(Number(data.chatId)) ||
+      !Number.isFinite(Number(data.messageId))
+    ) {
+      if (event.ports && event.ports[0]) {
+        event.ports[0].postMessage({ ok: false });
+      }
+      return;
+    }
+    const sanitized = sanitizeStreamMime(data.mimeType);
     registeredStreams.set(data.nodeId, {
-      chatId: data.chatId,
-      messageId: data.messageId,
-      telegramFileId: data.telegramFileId,
-      sizeBytes: data.sizeBytes,
-      mimeType: data.mimeType || 'application/octet-stream',
+      chatId: Number(data.chatId),
+      messageId: Number(data.messageId),
+      telegramFileId: typeof data.telegramFileId === 'string' ? data.telegramFileId : '',
+      sizeBytes: Math.max(0, Number(data.sizeBytes) || 0),
+      mimeType: sanitized.mimeType,
     });
     if (event.ports && event.ports[0]) {
       event.ports[0].postMessage({ ok: true });
@@ -29,11 +76,22 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
   const idx = url.pathname.indexOf(STREAM_PREFIX);
   if (idx === -1) return;
 
   const rawPath = url.pathname.slice(idx + STREAM_PREFIX.length);
-  const nodeId = decodeURIComponent(rawPath.split('/')[0]);
+  let nodeId;
+  try {
+    nodeId = decodeURIComponent(rawPath.split('/')[0]);
+  } catch (_) {
+    event.respondWith(new Response('Invalid stream path', { status: 400 }));
+    return;
+  }
+  if (!nodeId) {
+    event.respondWith(new Response('Invalid stream path', { status: 400 }));
+    return;
+  }
   event.respondWith(handleStreamRequest(event.request, nodeId));
 });
 
@@ -54,12 +112,13 @@ async function resolveStreamMeta(nodeId) {
         client.postMessage({ type: 'tgram_lookup_stream', nodeId }, [channel.port2]);
       });
       if (meta) {
+        const sanitized = sanitizeStreamMime(meta.mimeType);
         const stored = {
-          chatId: meta.chatId,
-          messageId: meta.messageId,
-          telegramFileId: meta.telegramFileId,
-          sizeBytes: meta.sizeBytes,
-          mimeType: meta.mimeType || 'application/octet-stream',
+          chatId: Number(meta.chatId),
+          messageId: Number(meta.messageId),
+          telegramFileId: typeof meta.telegramFileId === 'string' ? meta.telegramFileId : '',
+          sizeBytes: Math.max(0, Number(meta.sizeBytes) || 0),
+          mimeType: sanitized.mimeType,
         };
         registeredStreams.set(nodeId, stored);
         return stored;
@@ -119,8 +178,8 @@ async function handleStreamRequest(request, nodeId) {
   if (request.method === 'HEAD') {
     const headers = {
       'Accept-Ranges': 'bytes',
-      'Content-Type': meta.mimeType,
     };
+    applySecurityHeaders(headers, meta.mimeType);
     if (totalSize > 0) {
       headers['Content-Length'] = String(totalSize);
     }
@@ -141,10 +200,9 @@ async function handleStreamRequest(request, nodeId) {
     const effectiveTotal = totalSize > 0 ? Math.max(totalSize, actualEnd + 1) : actualEnd + 1;
     const headers = {
       'Accept-Ranges': 'bytes',
-      'Content-Type': meta.mimeType,
       'Content-Length': String(chunk.byteLength),
-      'Cache-Control': 'no-store',
     };
+    applySecurityHeaders(headers, meta.mimeType);
     if (isPartial) {
       headers['Content-Range'] = `bytes ${start}-${actualEnd}/${effectiveTotal}`;
     }

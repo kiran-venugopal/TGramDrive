@@ -395,8 +395,84 @@ void main() {
       expect(res.statusCode, HttpStatus.partialContent);
       expect(res.headers.value(HttpHeaders.acceptRangesHeader), 'bytes');
       expect(res.headers.value(HttpHeaders.contentRangeHeader), 'bytes 0-15/120');
+      expect(res.headers.value('x-content-type-options'), 'nosniff');
+      expect(res.headers.value('content-security-policy'), 'sandbox');
+      expect(res.headers.value(HttpHeaders.contentTypeHeader), 'application/octet-stream');
+      expect(res.headers.value('content-disposition'), startsWith('attachment;'));
       final body = await res.fold<List<int>>([], (a, b) => a..addAll(b));
       expect(body.length, 16);
+
+      // Missing/invalid token must be rejected with 403
+      final badTokenReq = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${server.port}/stream/wrongtoken/${file.id}/file.md'),
+      );
+      final badTokenRes = await badTokenReq.close();
+      expect(badTokenRes.statusCode, HttpStatus.forbidden);
+      await badTokenRes.drain<void>();
+
+      // Untrusted Host header (DNS rebinding) must be rejected with 403
+      final badHostReq = await client.getUrl(uri);
+      badHostReq.headers.set(HttpHeaders.hostHeader, 'evil.example.com');
+      final badHostRes = await badHostReq.close();
+      expect(badHostRes.statusCode, HttpStatus.forbidden);
+      await badHostRes.drain<void>();
+
+      // Out-of-bounds range must return 416
+      final oobReq = await client.getUrl(uri);
+      oobReq.headers.set(HttpHeaders.rangeHeader, 'bytes=500-600');
+      final oobRes = await oobReq.close();
+      expect(oobRes.statusCode, HttpStatus.requestedRangeNotSatisfiable);
+      expect(oobRes.headers.value(HttpHeaders.contentRangeHeader), 'bytes */120');
+      await oobRes.drain<void>();
+
+      // Suffix range returns trailing bytes
+      final suffixReq = await client.getUrl(uri);
+      suffixReq.headers.set(HttpHeaders.rangeHeader, 'bytes=-10');
+      final suffixRes = await suffixReq.close();
+      expect(suffixRes.statusCode, HttpStatus.partialContent);
+      expect(suffixRes.headers.value(HttpHeaders.contentRangeHeader), 'bytes 110-119/120');
+      final suffixBody = await suffixRes.fold<List<int>>([], (a, b) => a..addAll(b));
+      expect(suffixBody.length, 10);
+
+      client.close(force: true);
+      await server.stop();
+
+      // Re-registering after stop before restart must fail
+      expect(() => server.registerAndGetStreamUri(file), throwsStateError);
+    });
+
+    test('RangeStreamServer downgrades active HTML/SVG MIME types and sanitizes filenames', () async {
+      final htmlFile = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 104,
+        name: 'evil"\r\nX-Injected;name.html',
+        mimeType: 'text/html',
+        sizeBytes: 64,
+      );
+      final svgFile = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 105,
+        name: 'vector.svg',
+        mimeType: 'image/svg+xml',
+        sizeBytes: 64,
+      );
+      final server = RangeStreamServer(gateway);
+      await server.start();
+      final client = HttpClient();
+
+      for (final node in [htmlFile, svgFile]) {
+        final uri = server.registerAndGetStreamUri(node);
+        final req = await client.headUrl(uri);
+        final res = await req.close();
+        expect(res.statusCode, HttpStatus.ok);
+        expect(res.headers.value(HttpHeaders.contentTypeHeader), 'application/octet-stream');
+        expect(res.headers.value('content-disposition'), startsWith('attachment; filename="'));
+        expect(res.headers.value('content-disposition'), isNot(contains('\r')));
+        expect(res.headers.value('content-disposition'), isNot(contains('\n')));
+        expect(res.headers.value('x-content-type-options'), 'nosniff');
+        expect(res.headers.value('content-security-policy'), 'sandbox');
+        await res.drain<void>();
+      }
 
       client.close(force: true);
       await server.stop();
