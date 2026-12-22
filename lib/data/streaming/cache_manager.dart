@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import '../db/local_database.dart';
 import '../models/fs_node.dart';
 import '../tdlib/telegram_gateway.dart';
+import '../../core/utils/formatters.dart';
 
 /// Manages bounded LRU preview cache (`500 MB – 50 GB`, default `2 GB`) and
 /// protected offline-pinned files (FR-6.3).
@@ -60,8 +61,12 @@ class CacheManager {
     }
 
     final dir = await _ensureDirs(pinned: pinOffline || node.isOfflinePinned);
-    final safeName = node.name.replaceAll(RegExp(r'[/\\:\0]'), '_');
-    final destPath = p.join(dir.path, '${node.id}_$safeName');
+    final safeId = Formatters.sanitizeFileName(node.id, fallback: 'node');
+    final safeName = Formatters.sanitizeFileName(node.name, fallback: 'file');
+    final destPath = p.normalize(p.join(dir.path, '${safeId}_$safeName'));
+    if (!p.isWithin(p.normalize(dir.path), destPath)) {
+      throw ArgumentError('Invalid cache destination path for node ${node.id}.');
+    }
 
     try {
       await gateway.downloadToPath(

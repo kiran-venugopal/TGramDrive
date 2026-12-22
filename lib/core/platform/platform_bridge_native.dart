@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:path/path.dart' as p;
@@ -23,7 +24,8 @@ Future<String?> getPlatformTdlibDir() async {
     final dir = await getApplicationSupportDirectory();
     return p.join(dir.path, 'tdlib');
   } catch (_) {
-    return p.join(Directory.systemTemp.path, 'tdlib');
+    final tmp = await Directory.systemTemp.createTemp('tgramdrive_tdlib_');
+    return tmp.path;
   }
 }
 
@@ -59,7 +61,9 @@ KeyValueSecretStore createPlatformFallbackSecretStore() =>
     _NativeFileSecretStore();
 
 class _NativeFileSecretStore implements KeyValueSecretStore {
+  static final Random _random = Random.secure();
   Future<void> _serial = Future<void>.value();
+  Directory? _ephemeralFallbackDir;
 
   Future<T> _serialized<T>(Future<T> Function() action) {
     final next = _serial.then((_) => action(), onError: (_) => action());
@@ -72,7 +76,9 @@ class _NativeFileSecretStore implements KeyValueSecretStore {
     try {
       base = await getApplicationSupportDirectory();
     } catch (_) {
-      base = Directory.systemTemp;
+      _ephemeralFallbackDir ??=
+          await Directory.systemTemp.createTemp('tgramdrive_ks_');
+      base = _ephemeralFallbackDir!;
     }
     if (!await base.exists()) {
       await base.create(recursive: true);
@@ -96,11 +102,30 @@ class _NativeFileSecretStore implements KeyValueSecretStore {
   }
 
   Future<void> _writeMap(File file, Map<String, String> map) async {
-    await file.writeAsString(jsonEncode(map), flush: true);
-    if (!Platform.isWindows) {
+    final nonce = List<int>.generate(12, (_) => _random.nextInt(256))
+        .map((b) => b.toRadixString(16).padLeft(2, '0'))
+        .join();
+    final tmpFile = File(p.join(file.parent.path, '.tgramdrive_ks_$nonce.tmp'));
+    try {
+      await tmpFile.create(exclusive: true);
+      if (!Platform.isWindows) {
+        final chmodRes = await Process.run('chmod', ['600', tmpFile.path]);
+        if (chmodRes.exitCode != 0) {
+          throw FileSystemException(
+            'Failed to restrict fallback secret store permissions',
+            tmpFile.path,
+          );
+        }
+      }
+      await tmpFile.writeAsString(jsonEncode(map), flush: true);
+      await tmpFile.rename(file.path);
+    } catch (_) {
       try {
-        await Process.run('chmod', ['600', file.path]);
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
       } catch (_) {}
+      rethrow;
     }
   }
 
