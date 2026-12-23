@@ -136,6 +136,7 @@ class TdlibTelegramGateway implements TelegramGateway {
   final Map<int, String> _earlyFailedMessages = {};
   final Map<int, StreamController<Map<String, dynamic>>> _fileUpdateStreams = {};
   final Map<(int, int), int> _sessionFileIds = {};
+  final Map<int, Future<void>> _fileDownloadLocks = {};
 
   @override
   Stream<AuthState> get authStream => _authController.stream;
@@ -460,6 +461,7 @@ class TdlibTelegramGateway implements TelegramGateway {
       case 'authorizationStateClosed':
         _pending.clear();
         _sessionFileIds.clear();
+        _fileDownloadLocks.clear();
         _TdlibReceiveDispatcher.unregister(_clientId);
         final nextCid = _ffi.createClientId();
         _clientId = nextCid;
@@ -655,6 +657,12 @@ class TdlibTelegramGateway implements TelegramGateway {
     );
   }
 
+  int _fileSizeOf(Map<String, dynamic> file) {
+    final size = (file['size'] as num?)?.toInt() ?? 0;
+    if (size > 0) return size;
+    return (file['expected_size'] as num?)?.toInt() ?? 0;
+  }
+
   TelegramDiscoveredFile? _extractFileFromMessage(
     int chatId,
     Map<String, dynamic> msg,
@@ -676,7 +684,7 @@ class TdlibTelegramGateway implements TelegramGateway {
         messageId: msgId,
         name: fileName,
         mimeType: doc['mime_type'] as String? ?? 'application/octet-stream',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
+        sizeBytes: _fileSizeOf(file),
         createdAtMs: dateSec * 1000,
         telegramFileId: '${file['id']}',
         caption: caption,
@@ -694,7 +702,7 @@ class TdlibTelegramGateway implements TelegramGateway {
         messageId: msgId,
         name: fileName,
         mimeType: video['mime_type'] as String? ?? 'video/mp4',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
+        sizeBytes: _fileSizeOf(file),
         createdAtMs: dateSec * 1000,
         telegramFileId: '${file['id']}',
         caption: caption,
@@ -712,7 +720,7 @@ class TdlibTelegramGateway implements TelegramGateway {
         messageId: msgId,
         name: fileName,
         mimeType: anim['mime_type'] as String? ?? 'video/mp4',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
+        sizeBytes: _fileSizeOf(file),
         createdAtMs: dateSec * 1000,
         telegramFileId: '${file['id']}',
         caption: caption,
@@ -730,7 +738,7 @@ class TdlibTelegramGateway implements TelegramGateway {
         messageId: msgId,
         name: fileName,
         mimeType: audio['mime_type'] as String? ?? 'audio/mpeg',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
+        sizeBytes: _fileSizeOf(file),
         createdAtMs: dateSec * 1000,
         telegramFileId: '${file['id']}',
         caption: caption,
@@ -759,7 +767,7 @@ class TdlibTelegramGateway implements TelegramGateway {
         messageId: msgId,
         name: 'photo_$msgId.jpg',
         mimeType: 'image/jpeg',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
+        sizeBytes: _fileSizeOf(file),
         createdAtMs: dateSec * 1000,
         telegramFileId: '${file['id']}',
         caption: caption,
@@ -852,22 +860,35 @@ class TdlibTelegramGateway implements TelegramGateway {
     }
 
     if (targetMsg == null) return null;
-    final fileId =
-        (targetMsg['content']?['document']?['document']?['id'] as num?)
-            ?.toInt();
+    final docFile =
+        targetMsg['content']?['document']?['document'] as Map<String, dynamic>?;
+    final fileId = (docFile?['id'] as num?)?.toInt();
     if (fileId == null) return null;
 
-    final fileObj = await _send({
-      '@type': 'downloadFile',
-      'file_id': fileId,
-      'priority': 32,
-      'offset': 0,
-      'limit': 0,
-      'synchronous': true,
+    final bytes = await _withFileLock<Uint8List?>(fileId, () async {
+      final initialLocal = docFile?['local'] as Map<String, dynamic>?;
+      final initialPath = initialLocal?['path'] as String?;
+      if (initialLocal?['is_downloading_completed'] == true &&
+          initialPath != null &&
+          initialPath.isNotEmpty) {
+        final existing = File(initialPath);
+        if (await existing.exists()) {
+          return await existing.readAsBytes();
+        }
+      }
+
+      final fileObj = await _downloadWithRetry(
+        fileId: fileId,
+        offset: 0,
+        limit: 0,
+        timeout: const Duration(seconds: 45),
+        contextLabel: 'Sync',
+      );
+      final localPath = fileObj['local']?['path'] as String?;
+      if (localPath == null || localPath.isEmpty) return null;
+      return await File(localPath).readAsBytes();
     });
-    final localPath = fileObj['local']?['path'] as String?;
-    if (localPath == null || localPath.isEmpty) return null;
-    final bytes = await File(localPath).readAsBytes();
+    if (bytes == null) return null;
     return SavedIndexRemoteFile(
       chatId: chatId,
       messageId: (targetMsg['id'] as num).toInt(),
@@ -1159,6 +1180,132 @@ class TdlibTelegramGateway implements TelegramGateway {
         lower.contains('file_id');
   }
 
+  bool _isRetryableDownloadError(Object error) {
+    if (error is FloodWaitException) return false;
+    if (error is TimeoutException) return true;
+    final lower = error.toString().toLowerCase();
+    return lower.contains('file download has failed') ||
+        lower.contains('was canceled') ||
+        lower.contains('was cancelled') ||
+        lower.contains('download failed');
+  }
+
+  /// Serializes `downloadFile` / `readFilePart` operations for the same TDLib
+  /// `file_id`. TDLib permits only one active download range per file; issuing
+  /// overlapping requests (for example, mpv probing offset 0 and the trailing
+  /// MP4 `moov` atom simultaneously) cancels the earlier request with
+  /// "File download has failed or was canceled".
+  Future<T> _withFileLock<T>(int fileId, Future<T> Function() action) async {
+    final previous = _fileDownloadLocks[fileId];
+    final completer = Completer<void>();
+    _fileDownloadLocks[fileId] = completer.future;
+    if (previous != null) {
+      await previous;
+    }
+    try {
+      return await action();
+    } finally {
+      if (identical(_fileDownloadLocks[fileId], completer.future)) {
+        _fileDownloadLocks.remove(fileId);
+      }
+      completer.complete();
+    }
+  }
+
+  Future<Map<String, dynamic>?> _getFileInfo(int fileId) async {
+    try {
+      return await _send({'@type': 'getFile', 'file_id': fileId});
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<int?> _getDownloadedPrefixSize(int fileId, int offset) async {
+    try {
+      final res = await _send({
+        '@type': 'getFileDownloadedPrefixSize',
+        'file_id': fileId,
+        'offset': offset,
+      });
+      return (res['count'] as num?)?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<List<int>?> _readCompletedLocalChunk(
+    Map<String, dynamic>? local,
+    int offset,
+    int count,
+  ) async {
+    if (local == null || local['is_downloading_completed'] != true) {
+      return null;
+    }
+    final localPath = local['path'] as String?;
+    if (localPath == null || localPath.isEmpty) return null;
+    final file = File(localPath);
+    if (!await file.exists()) return null;
+    final raf = await file.open();
+    try {
+      final fileLen = await raf.length();
+      if (offset >= fileLen) return const <int>[];
+      await raf.setPosition(offset);
+      final toRead = min(count, fileLen - offset);
+      return await raf.read(toRead);
+    } finally {
+      await raf.close();
+    }
+  }
+
+  Future<Map<String, dynamic>> _downloadWithRetry({
+    required int fileId,
+    required int offset,
+    required int limit,
+    required Duration timeout,
+    required String contextLabel,
+    int maxAttempts = 3,
+  }) async {
+    Object? lastError;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await _send(
+          {
+            '@type': 'downloadFile',
+            'file_id': fileId,
+            'priority': 32,
+            'offset': offset,
+            'limit': limit,
+            'synchronous': true,
+          },
+          timeout: timeout,
+        );
+      } catch (e) {
+        lastError = e;
+        if (e is FloodWaitException || _isStaleFileIdError(e)) {
+          rethrow;
+        }
+        if (!_isRetryableDownloadError(e) || attempt >= maxAttempts - 1) {
+          rethrow;
+        }
+        AppLogger.instance.warn(
+          contextLabel,
+          'Retrying downloadFile (fileId=$fileId, offset=$offset, limit=$limit, attempt=${attempt + 2}/$maxAttempts): $e',
+        );
+        if (e is TimeoutException) {
+          await _send({
+            '@type': 'cancelDownloadFile',
+            'file_id': fileId,
+            'only_if_pending': false,
+          }).catchError((_) => <String, dynamic>{});
+        }
+        await Future<void>.delayed(
+          Duration(milliseconds: attempt == 0 ? 300 : 800),
+        );
+      }
+    }
+    throw lastError ?? StateError('downloadFile failed for fileId=$fileId');
+  }
+
   bool _isChatNotFoundError(Object error) {
     final lower = error.toString().toLowerCase();
     return lower.contains('chat not found') ||
@@ -1290,16 +1437,13 @@ class TdlibTelegramGateway implements TelegramGateway {
     });
 
     try {
-      final res = await _send(
-        {
-          '@type': 'downloadFile',
-          'file_id': fileId,
-          'priority': 32,
-          'offset': 0,
-          'limit': 0,
-          'synchronous': true,
-        },
+      final res = await _downloadWithRetry(
+        fileId: fileId,
+        offset: 0,
+        limit: 0,
         timeout: const Duration(minutes: 15),
+        contextLabel: 'Download',
+        maxAttempts: 2,
       );
       final tdPath = res['local']?['path'] as String?;
       if (tdPath == null || tdPath.isEmpty) {
@@ -1434,31 +1578,134 @@ class TdlibTelegramGateway implements TelegramGateway {
     required int fileId,
     required int offset,
     required int count,
-  }) async {
-    // Align to 4KB boundary for optimal Telegram DC chunk fetching
-    const block = 4096;
-    final alignedOffset = (offset ~/ block) * block;
-    final delta = offset - alignedOffset;
-    final alignedCount = min(1024 * 1024, ((delta + count + block - 1) ~/ block) * block);
+  }) =>
+      _withFileLock(fileId, () async {
+        final fileInfo = await _getFileInfo(fileId);
+        final totalSize = fileInfo != null ? _fileSizeOf(fileInfo) : 0;
+        if (totalSize > 0 && offset >= totalSize) {
+          return const <int>[];
+        }
+        final effectiveCount =
+            totalSize > 0 ? min(count, totalSize - offset) : count;
+        if (effectiveCount <= 0) {
+          return const <int>[];
+        }
 
-    await _send({
-      '@type': 'downloadFile',
-      'file_id': fileId,
-      'priority': 32,
-      'offset': alignedOffset,
-      'limit': alignedCount,
-      'synchronous': true,
-    });
+        // Fast path 1: file is already fully downloaded by TDLib.
+        final initialLocal = fileInfo?['local'] as Map<String, dynamic>?;
+        final localBytes = await _readCompletedLocalChunk(
+          initialLocal,
+          offset,
+          effectiveCount,
+        );
+        if (localBytes != null) {
+          return localBytes;
+        }
 
-    final part = await _send({
-      '@type': 'readFilePart',
-      'file_id': fileId,
-      'offset': offset,
-      'count': count,
-    });
-    final b64 = part['data'] as String? ?? '';
-    return base64Decode(b64);
-  }
+        // Fast path 2: requested byte range is already present in TDLib's cache.
+        final cachedPrefix = await _getDownloadedPrefixSize(fileId, offset);
+        if (cachedPrefix != null && cachedPrefix >= effectiveCount) {
+          final part = await _send({
+            '@type': 'readFilePart',
+            'file_id': fileId,
+            'offset': offset,
+            'count': effectiveCount,
+          });
+          return base64Decode(part['data'] as String? ?? '');
+        }
+
+        // Align to 4KB boundary for optimal Telegram DC chunk fetching.
+        const block = 4096;
+        final alignedOffset = (offset ~/ block) * block;
+        final delta = offset - alignedOffset;
+        var alignedCount = min(
+          1024 * 1024,
+          ((delta + effectiveCount + block - 1) ~/ block) * block,
+        );
+        if (totalSize > 0 && alignedOffset + alignedCount > totalSize) {
+          alignedCount = totalSize - alignedOffset;
+        }
+
+        const maxAttempts = 3;
+        Object? lastError;
+        for (var attempt = 0; attempt < maxAttempts; attempt++) {
+          try {
+            final fileObj = await _downloadWithRetry(
+              fileId: fileId,
+              offset: alignedOffset,
+              limit: alignedCount,
+              timeout: const Duration(seconds: 45),
+              contextLabel: 'Stream',
+              maxAttempts: 1,
+            );
+
+            final completedBytes = await _readCompletedLocalChunk(
+              fileObj['local'] as Map<String, dynamic>?,
+              offset,
+              effectiveCount,
+            );
+            if (completedBytes != null) {
+              return completedBytes;
+            }
+
+            final available = await _getDownloadedPrefixSize(fileId, offset);
+            if (available != null && available == 0) {
+              // TDLib can return early from synchronous downloadFile when a
+              // range is interrupted or superseded; retry after a short delay.
+              lastError = StateError(
+                'TDLib returned no downloaded bytes for fileId=$fileId offset=$offset',
+              );
+              if (attempt < maxAttempts - 1) {
+                AppLogger.instance.warn(
+                  'Stream',
+                  'Incomplete chunk (fileId=$fileId, offset=$offset, attempt=${attempt + 2}/$maxAttempts); retrying',
+                );
+                await Future<void>.delayed(
+                  Duration(milliseconds: attempt == 0 ? 250 : 750),
+                );
+                continue;
+              }
+              break;
+            }
+
+            final readCount = available != null
+                ? min(effectiveCount, available)
+                : effectiveCount;
+            final part = await _send({
+              '@type': 'readFilePart',
+              'file_id': fileId,
+              'offset': offset,
+              'count': readCount,
+            });
+            final b64 = part['data'] as String? ?? '';
+            return base64Decode(b64);
+          } catch (e) {
+            lastError = e;
+            if (e is FloodWaitException || _isStaleFileIdError(e)) {
+              rethrow;
+            }
+            if (!_isRetryableDownloadError(e) || attempt >= maxAttempts - 1) {
+              rethrow;
+            }
+            AppLogger.instance.warn(
+              'Stream',
+              'Retrying chunk read (fileId=$fileId, offset=$offset, attempt=${attempt + 2}/$maxAttempts): $e',
+            );
+            if (e is TimeoutException) {
+              await _send({
+                '@type': 'cancelDownloadFile',
+                'file_id': fileId,
+                'only_if_pending': false,
+              }).catchError((_) => <String, dynamic>{});
+            }
+            await Future<void>.delayed(
+              Duration(milliseconds: attempt == 0 ? 250 : 750),
+            );
+          }
+        }
+        throw lastError ??
+            StateError('Failed to read chunk for fileId=$fileId offset=$offset');
+      });
 
   @override
   Future<List<int>> readFileChunk({
@@ -1476,7 +1723,11 @@ class TdlibTelegramGateway implements TelegramGateway {
         count: count,
       );
     } catch (e) {
-      if (!_isStaleFileIdError(e)) rethrow;
+      if (!_isStaleFileIdError(e) && !_isRetryableDownloadError(e)) rethrow;
+      AppLogger.instance.warn(
+        'Stream',
+        'Refreshing file reference after chunk error (chatId=$chatId, msgId=$messageId, offset=$offset): $e',
+      );
       final freshId = await _resolveTdFileId(
         chatId,
         messageId,

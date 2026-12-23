@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../../core/utils/app_logger.dart';
 import '../../core/utils/formatters.dart';
 import '../models/fs_node.dart';
 import '../tdlib/telegram_gateway.dart';
@@ -199,6 +200,9 @@ class RangeStreamServer {
     }
 
     final mime = Formatters.resolveMediaMimeType(node.name, node.mimeType);
+    final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+    var headersSent = false;
+    var cursor = 0;
 
     try {
       // Fast path if file is already pinned/cached locally on disk
@@ -211,39 +215,48 @@ class RangeStreamServer {
       }
 
       final totalSize = node.sizeBytes;
-      final range = _parseRangeHeader(
-        request.headers.value(HttpHeaders.rangeHeader),
-        totalSize,
-      );
       final resp = request.response;
+      final unknownSizeOpenRequest = totalSize <= 0 &&
+          (rangeHeader == null || rangeHeader.trim() == 'bytes=0-');
 
-      if (range.unsatisfiable) {
-        resp.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        resp.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$totalSize');
-        await resp.close();
-        return;
+      int start = 0;
+      int end = 0;
+      bool isPartial = false;
+      int contentLength = 0;
+
+      if (!unknownSizeOpenRequest) {
+        final range = _parseRangeHeader(rangeHeader, totalSize);
+        if (range.unsatisfiable) {
+          resp.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          resp.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$totalSize');
+          await resp.close();
+          return;
+        }
+        start = range.start;
+        end = range.end;
+        isPartial = range.isPartial;
+        contentLength = totalSize == 0 ? 0 : (end - start + 1);
       }
-
-      final start = range.start;
-      final end = range.end;
-      final isPartial = range.isPartial;
-      final contentLength = totalSize == 0 ? 0 : (end - start + 1);
 
       resp.bufferOutput = false;
       _applyCommonHeaders(resp, rawMimeType: mime, fileName: node.name);
-      resp.headers.contentLength = contentLength;
-
-      if (isPartial) {
-        resp.statusCode = HttpStatus.partialContent;
-        resp.headers.set(
-          HttpHeaders.contentRangeHeader,
-          'bytes $start-$end/$totalSize',
-        );
-      } else {
+      if (unknownSizeOpenRequest) {
         resp.statusCode = HttpStatus.ok;
+      } else {
+        resp.headers.contentLength = contentLength;
+        if (isPartial) {
+          resp.statusCode = HttpStatus.partialContent;
+          resp.headers.set(
+            HttpHeaders.contentRangeHeader,
+            'bytes $start-$end/$totalSize',
+          );
+        } else {
+          resp.statusCode = HttpStatus.ok;
+        }
       }
 
-      if (request.method == 'HEAD' || contentLength == 0) {
+      if (request.method == 'HEAD' || (!unknownSizeOpenRequest && contentLength == 0)) {
+        headersSent = true;
         await resp.close();
         return;
       }
@@ -255,10 +268,12 @@ class RangeStreamServer {
       ));
 
       const chunkSize = 512 * 1024; // 512 KB streaming chunks
-      var cursor = start;
+      cursor = start;
       final bm = node.backingMessage!;
-      while (cursor <= end && !clientClosed) {
-        final toRead = min(chunkSize, end - cursor + 1);
+      while ((unknownSizeOpenRequest || cursor <= end) && !clientClosed) {
+        final toRead = unknownSizeOpenRequest
+            ? chunkSize
+            : min(chunkSize, end - cursor + 1);
         final chunk = await _gateway.readFileChunk(
           chatId: bm.chatId,
           messageId: bm.messageId,
@@ -266,29 +281,67 @@ class RangeStreamServer {
           count: toRead,
           telegramFileId: bm.telegramFileId,
         );
-        if (chunk.isEmpty || clientClosed) break;
+        if (clientClosed) break;
+        if (chunk.isEmpty) {
+          if (!headersSent && !unknownSizeOpenRequest && contentLength > 0) {
+            AppLogger.instance.warn(
+              'StreamServer',
+              'Empty initial chunk for "${node.name}" (offset=$cursor, totalSize=$totalSize, range=${rangeHeader ?? "none"})',
+            );
+            resp.statusCode = HttpStatus.badGateway;
+            resp.headers.removeAll(HttpHeaders.contentRangeHeader);
+            resp.headers.contentLength = 0;
+            headersSent = true;
+            await resp.close();
+            return;
+          }
+          break;
+        }
+        headersSent = true;
         resp.add(chunk);
         await resp.flush();
         cursor += chunk.length;
       }
       if (!clientClosed) {
+        headersSent = true;
         await resp.close();
       }
     } on MissingTelegramMessageException {
       onMissingMessage?.call(nodeId);
-      try {
-        request.response.statusCode = HttpStatus.gone;
-        await request.response.close();
-      } catch (_) {}
+      AppLogger.instance.warn(
+        'StreamServer',
+        'Backing Telegram message missing for "${node.name}" (nodeId=$nodeId)',
+      );
+      if (!headersSent) {
+        try {
+          request.response.statusCode = HttpStatus.gone;
+          request.response.headers.removeAll(HttpHeaders.contentRangeHeader);
+          request.response.headers.contentLength = 0;
+          await request.response.close();
+        } catch (_) {}
+      }
     } on SocketException {
       // Client (e.g. mpv during seek/probe) closed connection early — expected.
     } on HttpException {
       // Client closed connection early — expected during seeking.
-    } catch (_) {
-      try {
-        request.response.statusCode = HttpStatus.internalServerError;
-        await request.response.close();
-      } catch (_) {}
+    } catch (e, st) {
+      AppLogger.instance.error(
+        'StreamServer',
+        'Stream failed for "${node.name}" (offset=$cursor, range=${rangeHeader ?? "none"}): $e',
+        st,
+      );
+      if (!headersSent) {
+        try {
+          request.response.statusCode = HttpStatus.badGateway;
+          request.response.headers.removeAll(HttpHeaders.contentRangeHeader);
+          request.response.headers.contentLength = 0;
+          await request.response.close();
+        } catch (_) {}
+      } else {
+        try {
+          await request.response.close();
+        } catch (_) {}
+      }
     }
   }
 

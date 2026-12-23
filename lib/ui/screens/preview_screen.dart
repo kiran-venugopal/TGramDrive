@@ -13,6 +13,7 @@ import 'package:pdfrx/pdfrx.dart';
 import '../../app/router/app_providers.dart';
 import '../../app/theme/tgram_colors.dart';
 import '../../app/theme/tgram_typography.dart';
+import '../../core/utils/app_logger.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/models/fs_node.dart';
 import '../../data/models/transfer_task.dart';
@@ -181,7 +182,13 @@ class _PreviewScreenState extends ConsumerState<PreviewScreen> {
                 if (!mounted || token != _loadToken || msg.trim().isEmpty) {
                   return;
                 }
-                setState(() => _error = msg);
+                AppLogger.instance.error('Player', '${node.name}: $msg');
+                setState(() {
+                  _error = msg;
+                  if (msg.toLowerCase().contains('failed to open')) {
+                    _isBuffering = false;
+                  }
+                });
               });
               _playingSub = player.stream.playing.listen((v) {
                 if (mounted && token == _loadToken) {
@@ -195,7 +202,12 @@ class _PreviewScreenState extends ConsumerState<PreviewScreen> {
               });
               _positionSub = player.stream.position.listen((v) {
                 if (mounted && token == _loadToken) {
-                  setState(() => _position = v);
+                  setState(() {
+                    _position = v;
+                    if (v > Duration.zero && _error != null) {
+                      _error = null;
+                    }
+                  });
                 }
               });
               _durationSub = player.stream.duration.listen((v) {
@@ -1474,7 +1486,7 @@ class _PreviewScreenState extends ConsumerState<PreviewScreen> {
                       controller: _videoController!,
                       controls: NoVideoControls,
                     ),
-                    if (_isBuffering)
+                    if (_isBuffering && _error == null)
                       const Center(
                         child: CircularProgressIndicator(),
                       )
@@ -1640,10 +1652,21 @@ class _PreviewScreenState extends ConsumerState<PreviewScreen> {
           const SizedBox(height: 8),
           Text(
             _error!,
+            textAlign: TextAlign.center,
             style: Theme.of(context)
                 .textTheme
                 .bodySmall
                 ?.copyWith(color: TGramColors.darkError),
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton.icon(
+            onPressed: () => _loadCurrent(),
+            style: OutlinedButton.styleFrom(
+              shape: const StadiumBorder(),
+              visualDensity: VisualDensity.compact,
+            ),
+            icon: const Icon(Icons.refresh_rounded, size: 16),
+            label: const Text('Retry'),
           ),
         ],
         const SizedBox(height: 10),
