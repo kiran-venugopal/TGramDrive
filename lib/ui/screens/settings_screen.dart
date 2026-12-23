@@ -19,6 +19,46 @@ class SettingsScreen extends ConsumerStatefulWidget {
 
   final bool embedded;
 
+  /// Formats the Saved Messages sync subtitle, displaying pending change count
+  /// only while unsynced and omitting the monotonic revision number once synced.
+  @visibleForTesting
+  static String formatSyncSubtitle(SyncStatus status) {
+    final pending = status.pendingChanges;
+    final pendingLabel = pending == 1 ? '1 change' : '$pending changes';
+    return switch (status.mode) {
+      SyncMode.syncing => pending > 0
+          ? 'Syncing $pendingLabel to Saved Messages...'
+          : 'Syncing to Saved Messages...',
+      SyncMode.cloudSynced => () {
+          final ts = status.lastSyncedAt;
+          final hasPending = status.dirty || pending > 0;
+          if (ts == null) {
+            if (!hasPending) return 'Cloud Synced';
+            return pending > 0
+                ? 'Pending sync ($pendingLabel)'
+                : 'Pending push';
+          }
+          final dt = DateTime.fromMillisecondsSinceEpoch(ts).toLocal();
+          String two(int n) => n.toString().padLeft(2, '0');
+          final time = '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
+          if (!hasPending) return 'Synced at $time';
+          return pending > 0
+              ? 'Pending sync ($pendingLabel) • last $time'
+              : 'Pending push • last $time';
+        }(),
+      SyncMode.missingRemoteIndex => pending > 0
+          ? 'Index deleted from Saved Messages ($pendingLabel pending)'
+          : 'Index deleted from Saved Messages',
+      SyncMode.floodWait => pending > 0
+          ? 'Rate limited (${status.floodWaitSeconds ?? 0}s) • $pendingLabel pending'
+          : 'Rate limited (${status.floodWaitSeconds ?? 0}s)',
+      SyncMode.error => pending > 0
+          ? 'Sync error ($pendingLabel pending)'
+          : 'Sync error',
+      SyncMode.localOnly || SyncMode.notConfigured => 'Local only',
+    };
+  }
+
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -254,7 +294,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     color: TGramColors.brandBlue),
                 title: const Text('Sync index to Saved Messages'),
                 subtitle: Text(
-                  _formatSyncSubtitle(workspace.syncStatus),
+                  SettingsScreen.formatSyncSubtitle(workspace.syncStatus),
                   style: TGramTypography.mono(
                       fontSize: 12, color: p.onSurfaceVariant),
                 ),
@@ -640,28 +680,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       appBar: AppBar(title: const Text('Settings')),
       body: content,
     );
-  }
-
-  String _formatSyncSubtitle(SyncStatus status) {
-    final rev = 'rev ${status.revision}';
-    return switch (status.mode) {
-      SyncMode.syncing => 'Syncing $rev to Saved Messages...',
-      SyncMode.cloudSynced => () {
-          final ts = status.lastSyncedAt;
-          if (ts == null) return 'Cloud Synced ($rev)';
-          final dt = DateTime.fromMillisecondsSinceEpoch(ts).toLocal();
-          String two(int n) => n.toString().padLeft(2, '0');
-          final time = '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';
-          return status.dirty
-              ? 'Pending push ($rev) • last $time'
-              : 'Synced ($rev) at $time';
-        }(),
-      SyncMode.missingRemoteIndex => 'Index deleted from Saved Messages ($rev)',
-      SyncMode.floodWait =>
-        'Rate limited (${status.floodWaitSeconds ?? 0}s) • $rev',
-      SyncMode.error => 'Sync error ($rev)',
-      SyncMode.localOnly || SyncMode.notConfigured => 'Local only ($rev)',
-    };
   }
 
   Widget _themeChip(

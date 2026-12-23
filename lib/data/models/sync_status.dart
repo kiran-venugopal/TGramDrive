@@ -13,6 +13,7 @@ class SyncStatus {
     this.mode = SyncMode.notConfigured,
     this.enabled = false,
     this.revision = 0,
+    this.pendingChanges = 0,
     this.lastSyncedAt,
     this.savedMessageIndexId,
     this.dirty = false,
@@ -24,6 +25,7 @@ class SyncStatus {
   final SyncMode mode;
   final bool enabled;
   final int revision;
+  final int pendingChanges;
   final int? lastSyncedAt;
   final int? savedMessageIndexId;
   final bool dirty;
@@ -41,6 +43,7 @@ class SyncStatus {
     SyncMode? mode,
     bool? enabled,
     int? revision,
+    int? pendingChanges,
     int? lastSyncedAt,
     int? savedMessageIndexId,
     bool clearSavedMsgId = false,
@@ -55,6 +58,7 @@ class SyncStatus {
       mode: mode ?? this.mode,
       enabled: enabled ?? this.enabled,
       revision: revision ?? this.revision,
+      pendingChanges: pendingChanges ?? this.pendingChanges,
       lastSyncedAt: lastSyncedAt ?? this.lastSyncedAt,
       savedMessageIndexId: clearSavedMsgId
           ? null
