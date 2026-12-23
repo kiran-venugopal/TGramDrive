@@ -61,6 +61,7 @@ class LocalDatabase {
     if (getMeta('device_id') == null) {
       setMeta('device_id', Formatters.newUuidV7());
     }
+    deduplicateAutoIndexedFiles(rebuildFts: true);
   }
 
   void close() {
@@ -107,6 +108,10 @@ class LocalDatabase {
 
   int get revision => int.tryParse(getMeta('revision') ?? '0') ?? 0;
   int get baseRevision => int.tryParse(getMeta('base_revision') ?? '0') ?? 0;
+  int get pendingRevisionCount {
+    final diff = revision - baseRevision;
+    return diff > 0 ? diff : 0;
+  }
 
   bool get isCloudSyncEnabled => getMeta('cloud_sync_enabled') == 'true';
   bool get hasCompletedOnboarding =>
@@ -299,7 +304,11 @@ class LocalDatabase {
     );
     if (existing.isNotEmpty && existingNodeId == null) {
       final nodeId = existing.first['node_id'] as String;
-      return getNodeById(nodeId)!;
+      final existingNode = getNodeById(nodeId);
+      if (existingNode != null) {
+        return existingNode;
+      }
+      db.execute('DELETE FROM backing_messages WHERE node_id = ?', [nodeId]);
     }
 
     final id = existingNodeId ?? Formatters.newUuidV7();
@@ -1190,9 +1199,178 @@ class LocalDatabase {
   /// snapshots to defend against gzip-bomb memory exhaustion.
   static const int maxSnapshotDecompressedBytes = 64 * 1024 * 1024;
 
+  /// Removes exact auto-indexed duplicate file nodes sharing the same
+  /// `(chat_id, message_id, parent_id, LOWER(name), is_trashed)` tuple.
+  /// Intentional `copyReference` entries are preserved because same-folder
+  /// copies carry a ` (Copy)` suffix and cross-folder copies have a different
+  /// `parent_id`.
+  int deduplicateAutoIndexedFiles({bool rebuildFts = false}) {
+    final removed = _inTransaction(_deduplicateAutoIndexedFilesInTx);
+    if (removed > 0 && rebuildFts) {
+      rebuildFtsIndex();
+    }
+    return removed;
+  }
+
+  int _deduplicateAutoIndexedFilesInTx() {
+    final groups = db.select('''
+      SELECT b.chat_id, b.message_id, COALESCE(n.parent_id, '') AS p_key,
+             LOWER(n.name) AS n_key, n.is_trashed, COUNT(*) AS cnt
+      FROM fs_nodes n
+      INNER JOIN backing_messages b ON b.node_id = n.id
+      WHERE n.is_folder = 0
+      GROUP BY b.chat_id, b.message_id, COALESCE(n.parent_id, ''), LOWER(n.name), n.is_trashed
+      HAVING COUNT(*) > 1
+    ''');
+    if (groups.isEmpty) return 0;
+
+    var removed = 0;
+    for (final g in groups) {
+      final rows = db.select(
+        '''
+        SELECT n.id, n.parent_id, n.name, n.is_trashed, n.is_starred,
+               n.is_offline_pinned, n.note, n.created_at, n.updated_at,
+               (SELECT COUNT(*) FROM node_tags nt WHERE nt.node_id = n.id) AS tag_count,
+               EXISTS(SELECT 1 FROM local_cache_entries c WHERE c.node_id = n.id) AS has_cache
+        FROM fs_nodes n
+        INNER JOIN backing_messages b ON b.node_id = n.id
+        WHERE n.is_folder = 0
+          AND b.chat_id = ?
+          AND b.message_id = ?
+          AND COALESCE(n.parent_id, '') = ?
+          AND LOWER(n.name) = ?
+          AND n.is_trashed = ?
+        ''',
+        [
+          g['chat_id'],
+          g['message_id'],
+          g['p_key'],
+          g['n_key'],
+          g['is_trashed'],
+        ],
+      );
+      if (rows.length < 2) continue;
+
+      final candidates = rows.map(_rowToDedupCandidate).toList();
+      var winner = candidates.first;
+      for (var i = 1; i < candidates.length; i++) {
+        if (_shouldPreferFileCandidate(candidates[i], winner)) {
+          winner = candidates[i];
+        }
+      }
+
+      for (final c in candidates) {
+        if (c.id == winner.id) continue;
+        _migrateAndDeleteNodeInTx(c.id, winner.id);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  _DedupFileCandidate _rowToDedupCandidate(Row r) {
+    final note = r['note'] as String?;
+    return _DedupFileCandidate(
+      id: r['id'] as String,
+      parentId: r['parent_id'] as String?,
+      name: r['name'] as String,
+      isTrashed: (r['is_trashed'] as int? ?? 0) == 1,
+      isStarred: (r['is_starred'] as int? ?? 0) == 1,
+      isOfflinePinned: (r['is_offline_pinned'] as int? ?? 0) == 1,
+      hasNote: note != null && note.trim().isNotEmpty,
+      createdAt: (r['created_at'] as num?)?.toInt() ?? 0,
+      updatedAt: (r['updated_at'] as num?)?.toInt() ?? 0,
+      tagCount: (r['tag_count'] as num?)?.toInt() ?? 0,
+      hasCache: (r['has_cache'] as num?)?.toInt() == 1,
+    );
+  }
+
+  bool _isUntouchedAutoIndex(_DedupFileCandidate c) {
+    return c.parentId == null &&
+        !c.isTrashed &&
+        !c.isStarred &&
+        !c.isOfflinePinned &&
+        c.createdAt == c.updatedAt &&
+        c.tagCount == 0;
+  }
+
+  bool _shouldPreferFileCandidate(
+    _DedupFileCandidate candidate,
+    _DedupFileCandidate current,
+  ) {
+    final candUntouched = _isUntouchedAutoIndex(candidate);
+    final currUntouched = _isUntouchedAutoIndex(current);
+    if (candUntouched != currUntouched) {
+      return !candUntouched;
+    }
+    if (candidate.updatedAt != current.updatedAt) {
+      return candidate.updatedAt > current.updatedAt;
+    }
+    if (candidate.isStarred != current.isStarred) {
+      return candidate.isStarred;
+    }
+    if (candidate.isOfflinePinned != current.isOfflinePinned) {
+      return candidate.isOfflinePinned;
+    }
+    if (candidate.hasNote != current.hasNote) {
+      return candidate.hasNote;
+    }
+    if (candidate.tagCount != current.tagCount) {
+      return candidate.tagCount > current.tagCount;
+    }
+    if (candidate.hasCache != current.hasCache) {
+      return candidate.hasCache;
+    }
+    return candidate.id.compareTo(current.id) < 0;
+  }
+
+  void _migrateAndDeleteNodeInTx(String fromId, String toId) {
+    // Preserve tags attached to the loser node.
+    db.execute(
+      '''
+      INSERT OR IGNORE INTO node_tags(node_id, tag_id)
+      SELECT ?, tag_id FROM node_tags WHERE node_id = ?
+      ''',
+      [toId, fromId],
+    );
+    db.execute('DELETE FROM node_tags WHERE node_id = ?', [fromId]);
+
+    // Preserve local cache entries and never drop an offline pin (invariant #8).
+    final fromCache = db.select(
+      'SELECT is_pinned FROM local_cache_entries WHERE node_id = ? LIMIT 1',
+      [fromId],
+    );
+    if (fromCache.isNotEmpty) {
+      final fromPinned = (fromCache.first['is_pinned'] as int? ?? 0) == 1;
+      final toCache = db.select(
+        'SELECT 1 FROM local_cache_entries WHERE node_id = ? LIMIT 1',
+        [toId],
+      );
+      if (toCache.isEmpty) {
+        db.execute(
+          'UPDATE local_cache_entries SET node_id = ? WHERE node_id = ?',
+          [toId, fromId],
+        );
+      } else {
+        if (fromPinned) {
+          db.execute(
+            'UPDATE local_cache_entries SET is_pinned = 1 WHERE node_id = ?',
+            [toId],
+          );
+        }
+        db.execute('DELETE FROM local_cache_entries WHERE node_id = ?', [fromId]);
+      }
+    }
+
+    db.execute('DELETE FROM backing_messages WHERE node_id = ?', [fromId]);
+    db.execute('DELETE FROM fs_nodes_fts WHERE node_id = ?', [fromId]);
+    db.execute('DELETE FROM fs_nodes WHERE id = ?', [fromId]);
+  }
+
   /// Hydrates or merges a downloaded `tgramdrive_index.v1.db.gz` snapshot using
-  /// revision comparison and Last-Write-Wins per node UUID with `(Conflict Copy)`
-  /// preservation on folder naming collisions (PRD FR-3.4 Scenario C).
+  /// revision comparison, cross-device auto-index deduplication, and
+  /// Last-Write-Wins per node UUID with `(Conflict Copy)` preservation on folder
+  /// naming collisions (PRD FR-3.4 Scenario C).
   void mergeCompressedSnapshot(List<int> gzipBytes) {
     final decodedBytes = const GZipDecoder().decodeBytes(
       gzipBytes,
@@ -1211,6 +1389,8 @@ class LocalDatabase {
     }
     final remoteRevision = (data['revision'] as num?)?.toInt() ?? 0;
     final localRev = revision;
+    final localBaseRev = baseRevision;
+    final hasLocalUnpushed = localRev > localBaseRev;
 
     // SQLite ignores `PRAGMA foreign_keys = OFF` inside an active transaction,
     // so toggle it around `_inTransaction` and always restore it in `finally`.
@@ -1268,6 +1448,35 @@ class LocalDatabase {
           );
         }
 
+        final remoteBacking =
+            (data['backing_messages'] as List<dynamic>? ?? const [])
+                .whereType<Map<String, dynamic>>()
+                .toList();
+        final remoteBackingByNodeId = <String, Map<String, dynamic>>{};
+        final remoteBackingCountByMsg = <(int, int), int>{};
+        for (final b in remoteBacking) {
+          final nodeId = b['node_id'] as String?;
+          final chatId = (b['chat_id'] as num?)?.toInt();
+          final messageId = (b['message_id'] as num?)?.toInt();
+          if (nodeId == null || nodeId.isEmpty || chatId == null || messageId == null) {
+            continue;
+          }
+          remoteBackingByNodeId[nodeId] = b;
+          final key = (chatId, messageId);
+          remoteBackingCountByMsg[key] = (remoteBackingCountByMsg[key] ?? 0) + 1;
+        }
+
+        final remoteNodeTags = (data['node_tags'] as List<dynamic>? ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        final remoteTagCountByNodeId = <String, int>{};
+        for (final nt in remoteNodeTags) {
+          final nid = nt['node_id'] as String?;
+          if (nid != null && nid.isNotEmpty) {
+            remoteTagCountByNodeId[nid] = (remoteTagCountByNodeId[nid] ?? 0) + 1;
+          }
+        }
+
         // Topological / folder-first insert so parent_id FKs resolve cleanly
         final remoteNodes = (data['fs_nodes'] as List<dynamic>? ?? const [])
             .whereType<Map<String, dynamic>>()
@@ -1280,6 +1489,39 @@ class LocalDatabase {
                 .compareTo((b['created_at'] as int?) ?? 0);
           });
 
+        final remoteNodeIds = <String>{
+          for (final n in remoteNodes)
+            if (n['id'] is String && (n['id'] as String).isNotEmpty)
+              n['id'] as String,
+        };
+
+        final localNodeIds = <String>{
+          for (final r in db.select('SELECT id FROM fs_nodes'))
+            r['id'] as String,
+        };
+
+        final localNodesByBackingMsg = <(int, int), List<_DedupFileCandidate>>{};
+        final localBackingRows = db.select('''
+          SELECT n.id, n.parent_id, n.name, n.is_trashed, n.is_starred,
+                 n.is_offline_pinned, n.note, n.created_at, n.updated_at,
+                 b.chat_id, b.message_id,
+                 (SELECT COUNT(*) FROM node_tags nt WHERE nt.node_id = n.id) AS tag_count,
+                 EXISTS(SELECT 1 FROM local_cache_entries c WHERE c.node_id = n.id) AS has_cache
+          FROM fs_nodes n
+          INNER JOIN backing_messages b ON b.node_id = n.id
+          WHERE n.is_folder = 0
+        ''');
+        for (final r in localBackingRows) {
+          final key = (r['chat_id'] as int, r['message_id'] as int);
+          localNodesByBackingMsg
+              .putIfAbsent(key, () => [])
+              .add(_rowToDedupCandidate(r));
+        }
+
+        // Maps skipped remote node IDs to the winning local node ID so
+        // backing_messages / node_tags still attach without duplicating nodes.
+        final idRemap = <String, String>{};
+
         for (final n in remoteNodes) {
           final id = n['id'] as String?;
           final rawName = n['name'] as String?;
@@ -1290,13 +1532,111 @@ class LocalDatabase {
           final rawParentId = n['parent_id'] as String?;
           final parentId = rawParentId == id ? null : rawParentId;
           final remoteUpdated = (n['updated_at'] as num?)?.toInt() ?? 0;
+          final remoteCreated =
+              (n['created_at'] as num?)?.toInt() ?? remoteUpdated;
+          final isFolder = (n['is_folder'] as int? ?? 0) == 1;
+          final remoteIsTrashed = (n['is_trashed'] as int? ?? 0) == 1;
           final existing = db.select(
             'SELECT updated_at, name, parent_id, is_folder FROM fs_nodes WHERE id = ?',
             [id],
           );
           if (existing.isEmpty) {
+            // Check if this remote file is the same Telegram message that this
+            // device auto-indexed locally under a different UUIDv7.
+            if (!isFolder) {
+              final rb = remoteBackingByNodeId[id];
+              final chatId = (rb?['chat_id'] as num?)?.toInt();
+              final messageId = (rb?['message_id'] as num?)?.toInt();
+              if (chatId != null && messageId != null) {
+                final msgKey = (chatId, messageId);
+                final candidates = localNodesByBackingMsg[msgKey];
+                if (candidates != null && candidates.isNotEmpty) {
+                  final remoteNote = n['note'] as String?;
+                  final remoteCandidate = _DedupFileCandidate(
+                    id: id,
+                    parentId: parentId,
+                    name: safeBaseName,
+                    isTrashed: remoteIsTrashed,
+                    isStarred: (n['is_starred'] as int? ?? 0) == 1,
+                    isOfflinePinned: (n['is_offline_pinned'] as int? ?? 0) == 1,
+                    hasNote: remoteNote != null && remoteNote.trim().isNotEmpty,
+                    createdAt: remoteCreated,
+                    updatedAt: remoteUpdated,
+                    tagCount: remoteTagCountByNodeId[id] ?? 0,
+                    hasCache: false,
+                  );
+
+                  _DedupFileCandidate? matchedLocal;
+                  // 1. Exact duplicate: same folder, same case-insensitive name, same trash state.
+                  for (final c in candidates) {
+                    if (c.parentId == parentId &&
+                        c.name.toLowerCase() == safeBaseName.toLowerCase() &&
+                        c.isTrashed == remoteIsTrashed) {
+                      matchedLocal = c;
+                      break;
+                    }
+                  }
+                  // 2. Cross-location auto-index duplicate: both sides have only
+                  // a single node for this message, neither shares the other's ID,
+                  // and at least one is still an untouched root auto-index.
+                  if (matchedLocal == null &&
+                      candidates.length == 1 &&
+                      (remoteBackingCountByMsg[msgKey] ?? 0) == 1 &&
+                      !remoteNodeIds.contains(candidates.first.id) &&
+                      (_isUntouchedAutoIndex(candidates.first) ||
+                          _isUntouchedAutoIndex(remoteCandidate))) {
+                    matchedLocal = candidates.first;
+                  }
+
+                  if (matchedLocal != null) {
+                    final remoteWins = _shouldPreferFileCandidate(
+                      remoteCandidate,
+                      matchedLocal,
+                    );
+                    if (!remoteWins) {
+                      idRemap[id] = matchedLocal.id;
+                      continue;
+                    }
+                    // Insert remote winner, then migrate side tables & remove local loser.
+                    db.execute(
+                      '''
+                      INSERT INTO fs_nodes(
+                        id, parent_id, source_chat_id, name, is_folder, mime_type,
+                        size_bytes, sha256, is_starred, is_offline_pinned, is_trashed,
+                        trashed_at, is_missing_on_telegram, note, created_at, updated_at
+                      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                      ''',
+                      [
+                        id,
+                        parentId,
+                        n['source_chat_id'],
+                        safeBaseName,
+                        0,
+                        n['mime_type'],
+                        n['size_bytes'] ?? 0,
+                        n['sha256'],
+                        n['is_starred'] ?? 0,
+                        n['is_offline_pinned'] ?? 0,
+                        n['is_trashed'] ?? 0,
+                        n['trashed_at'],
+                        n['is_missing_on_telegram'] ?? 0,
+                        n['note'],
+                        remoteCreated,
+                        remoteUpdated,
+                      ],
+                    );
+                    _migrateAndDeleteNodeInTx(matchedLocal.id, id);
+                    localNodeIds.remove(matchedLocal.id);
+                    localNodeIds.add(id);
+                    candidates.remove(matchedLocal);
+                    candidates.add(remoteCandidate);
+                    continue;
+                  }
+                }
+              }
+            }
+
             var nodeName = safeBaseName;
-            final isFolder = (n['is_folder'] as int? ?? 0) == 1;
             if (isFolder &&
                 siblingNameExists(parentId: parentId, name: nodeName)) {
               nodeName = '$nodeName (Conflict Copy)';
@@ -1324,10 +1664,11 @@ class LocalDatabase {
                 n['trashed_at'],
                 n['is_missing_on_telegram'] ?? 0,
                 n['note'],
-                n['created_at'] ?? remoteUpdated,
+                remoteCreated,
                 remoteUpdated,
               ],
             );
+            localNodeIds.add(id);
           } else {
             final localUpdated = (existing.first['updated_at'] as int?) ?? 0;
             if (remoteUpdated > localUpdated) {
@@ -1359,33 +1700,72 @@ class LocalDatabase {
           }
         }
 
-        final remoteBacking =
-            (data['backing_messages'] as List<dynamic>? ?? const []);
-        for (final raw in remoteBacking) {
-          if (raw is! Map<String, dynamic>) continue;
-          final b = raw;
+        for (final b in remoteBacking) {
+          final rawNodeId = b['node_id'] as String?;
+          if (rawNodeId == null || rawNodeId.isEmpty) continue;
+          final remappedId = idRemap[rawNodeId];
+          if (remappedId != null) {
+            final remoteFileId = b['telegram_file_id'];
+            if (remoteFileId != null) {
+              db.execute(
+                '''
+                UPDATE backing_messages
+                SET telegram_file_id = COALESCE(telegram_file_id, ?)
+                WHERE node_id = ?
+                ''',
+                [remoteFileId, remappedId],
+              );
+            }
+            continue;
+          }
+          if (!localNodeIds.contains(rawNodeId)) continue;
           db.execute(
             '''
             INSERT OR REPLACE INTO backing_messages(node_id, chat_id, message_id, telegram_file_id)
             VALUES (?, ?, ?, ?)
             ''',
-            [b['node_id'], b['chat_id'], b['message_id'], b['telegram_file_id']],
+            [rawNodeId, b['chat_id'], b['message_id'], b['telegram_file_id']],
           );
         }
 
-        final remoteNodeTags = (data['node_tags'] as List<dynamic>? ?? const []);
-        for (final raw in remoteNodeTags) {
-          if (raw is! Map<String, dynamic>) continue;
-          final nt = raw;
+        final knownTagIds = <String>{
+          for (final r in db.select('SELECT id FROM tags')) r['id'] as String,
+        };
+        for (final nt in remoteNodeTags) {
+          final rawNodeId = nt['node_id'] as String?;
+          final tagId = nt['tag_id'] as String?;
+          if (rawNodeId == null || tagId == null) continue;
+          final targetNodeId = idRemap[rawNodeId] ?? rawNodeId;
+          if (!localNodeIds.contains(targetNodeId) ||
+              !knownTagIds.contains(tagId)) {
+            continue;
+          }
           db.execute(
             'INSERT OR IGNORE INTO node_tags(node_id, tag_id) VALUES (?, ?)',
-            [nt['node_id'], nt['tag_id']],
+            [targetNodeId, tagId],
           );
         }
 
+        // Collapse any exact duplicates already baked into older snapshots.
+        final duplicatesRemoved = _deduplicateAutoIndexedFilesInTx();
+
         final maxRev = remoteRevision > localRev ? remoteRevision : localRev;
-        setMeta('revision', maxRev.toString());
-        setMeta('base_revision', maxRev.toString());
+        if (hasLocalUnpushed) {
+          final nextRev = remoteRevision >= localRev ? remoteRevision + 1 : localRev;
+          final nextBase =
+              remoteRevision > localBaseRev && remoteRevision < nextRev
+                  ? remoteRevision
+                  : localBaseRev;
+          setMeta('revision', nextRev.toString());
+          setMeta('base_revision', nextBase.toString());
+        } else if (duplicatesRemoved > 0) {
+          final nextRev = maxRev + 1;
+          setMeta('revision', nextRev.toString());
+          setMeta('base_revision', maxRev.toString());
+        } else {
+          setMeta('revision', maxRev.toString());
+          setMeta('base_revision', maxRev.toString());
+        }
         setMeta('updated_at', DateTime.now().millisecondsSinceEpoch.toString());
       });
     } finally {
@@ -1394,4 +1774,32 @@ class LocalDatabase {
 
     rebuildFtsIndex();
   }
+}
+
+class _DedupFileCandidate {
+  const _DedupFileCandidate({
+    required this.id,
+    required this.parentId,
+    required this.name,
+    required this.isTrashed,
+    required this.isStarred,
+    required this.isOfflinePinned,
+    required this.hasNote,
+    required this.createdAt,
+    required this.updatedAt,
+    required this.tagCount,
+    required this.hasCache,
+  });
+
+  final String id;
+  final String? parentId;
+  final String name;
+  final bool isTrashed;
+  final bool isStarred;
+  final bool isOfflinePinned;
+  final bool hasNote;
+  final int createdAt;
+  final int updatedAt;
+  final int tagCount;
+  final bool hasCache;
 }

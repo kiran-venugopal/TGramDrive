@@ -308,6 +308,203 @@ void main() {
       expect(node.name, isNot(contains('\r')));
       expect(node.name, isNot(contains('\n')));
     });
+
+    test('deduplicates cross-device auto-indexed files while preserving copyReference and offline pins', () {
+      // Device A and Device B independently auto-index the same Telegram message (777001, 9001).
+      final fileA = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 9001,
+        name: 'Quarterly.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 2048,
+        createdAt: 1000,
+        bumpSyncRevision: false,
+      );
+      db.recordCacheEntry(
+        nodeId: fileA.id,
+        localPath: '/tmp/quarterly.pdf',
+        sizeBytes: 2048,
+        isPinned: true,
+      );
+
+      final dbB = LocalDatabase.openInMemory();
+      addTearDown(dbB.close);
+      dbB.setMountedSources(db.getMountedSources());
+      final fileB = dbB.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 9001,
+        name: 'Quarterly.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 2048,
+        createdAt: 1000,
+        bumpSyncRevision: false,
+      );
+      expect(fileB.id, isNot(equals(fileA.id)));
+
+      // Device B organizes its file into a folder and tags it.
+      final work = dbB.createFolder(name: 'Work');
+      dbB.moveNodes([fileB.id], work.id);
+      final tag = dbB.createTag('Finance', '#4D8EFF');
+      dbB.toggleNodeTag(fileB.id, tag.id, true);
+
+      // Device B also creates an intentional same-folder Copy and a cross-folder Copy.
+      final copySameFolder = dbB.copyReference(fileB.id, work.id);
+      final archive = dbB.createFolder(name: 'Archive');
+      final copyOtherFolder = dbB.copyReference(fileB.id, archive.id);
+
+      // Device A merges Device B's snapshot:
+      // - Wait: fileA (untouched root) must NOT duplicate fileB (in /Work) even though
+      //   Device B also created intentional copies (verify exact-match case below too).
+      // First test single-file cross-location merge on a second message (777001, 9002).
+      final singleA = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 9002,
+        name: 'Photo.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 4096,
+        createdAt: 1000,
+        bumpSyncRevision: false,
+      );
+      db.recordCacheEntry(
+        nodeId: singleA.id,
+        localPath: '/tmp/photo.jpg',
+        sizeBytes: 4096,
+        isPinned: true,
+      );
+
+      final singleB = dbB.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 9002,
+        name: 'Photo.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 4096,
+        createdAt: 1000,
+        bumpSyncRevision: false,
+      );
+      dbB.moveNodes([singleB.id], work.id);
+      dbB.toggleNodeTag(singleB.id, tag.id, true);
+
+      // Device A merges snapshot from B:
+      // - singleA (untouched root) folds into singleB (in /Work) with offline pin preserved.
+      // - fileB, copySameFolder, copyOtherFolder are all preserved on A.
+      db.mergeCompressedSnapshot(dbB.exportCompressedSnapshot());
+
+      final singleMatches = db
+          .listNodes(section: VirtualNavSection.allFiles)
+          .where((n) => n.backingMessage?.messageId == 9002)
+          .toList();
+      expect(singleMatches.length, 1);
+      expect(singleMatches.first.id, singleB.id);
+      expect(singleMatches.first.parentId, work.id);
+      expect(singleMatches.first.tags.map((t) => t.name), contains('Finance'));
+      expect(
+        db.getCacheEntries().where((e) => e.nodeId == singleB.id && e.isPinned).length,
+        1,
+      );
+
+      final copyMatches = db
+          .listNodes(section: VirtualNavSection.allFiles)
+          .where((n) => n.backingMessage?.messageId == 9001)
+          .toList();
+      expect(
+        copyMatches.map((n) => n.id),
+        containsAll([fileB.id, copySameFolder.id, copyOtherFolder.id]),
+      );
+
+      // Same-folder exact duplicate inside an older snapshot is also collapsed cleanly.
+      final dbC = LocalDatabase.openInMemory();
+      addTearDown(dbC.close);
+      dbC.setMountedSources(db.getMountedSources());
+      final dup1 = dbC.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 9003,
+        name: 'Manual.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        createdAt: 1000,
+      );
+      final dup2Id = Formatters.newUuidV7();
+      dbC.db.execute(
+        '''
+        INSERT INTO fs_nodes(
+          id, parent_id, source_chat_id, name, is_folder, mime_type,
+          size_bytes, is_starred, is_offline_pinned, is_trashed, created_at, updated_at
+        ) VALUES (?, NULL, 777001, 'Manual.pdf', 0, 'application/pdf', 1024, 0, 0, 0, 1000, 1000)
+        ''',
+        [dup2Id],
+      );
+      dbC.db.execute(
+        'INSERT INTO backing_messages(node_id, chat_id, message_id) VALUES (?, 777001, 9003)',
+        [dup2Id],
+      );
+      // Intentional copy with " (Copy)" suffix must survive cleanup.
+      final intentionalCopy = dbC.copyReference(dup1.id, null);
+
+      final removed = dbC.deduplicateAutoIndexedFiles(rebuildFts: true);
+      expect(removed, 1);
+      final manualNodes = dbC
+          .listNodes(section: VirtualNavSection.allFiles)
+          .where((n) => n.backingMessage?.messageId == 9003)
+          .toList();
+      expect(manualNodes.length, 2);
+      expect(manualNodes.map((n) => n.name), containsAll(['Manual.pdf', intentionalCopy.name]));
+    });
+
+    test('mergeCompressedSnapshot converges identical untouched duplicates to one ID and preserves orphaned guard', () {
+      // Simulate both devices auto-indexing (777001, 8888) independently at root.
+      final dbB = LocalDatabase.openInMemory();
+      addTearDown(dbB.close);
+      dbB.setMountedSources(db.getMountedSources());
+
+      final nodeA = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 8888,
+        name: 'Shared.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 512,
+        createdAt: 1000,
+        bumpSyncRevision: false,
+      );
+      final nodeB = dbB.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 8888,
+        name: 'Shared.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 512,
+        createdAt: 1000,
+        bumpSyncRevision: false,
+      );
+      final expectedWinnerId =
+          nodeA.id.compareTo(nodeB.id) < 0 ? nodeA.id : nodeB.id;
+
+      final snapA = db.exportCompressedSnapshot();
+      final snapB = dbB.exportCompressedSnapshot();
+
+      db.mergeCompressedSnapshot(snapB);
+      dbB.mergeCompressedSnapshot(snapA);
+
+      final filesA = db.listNodes(section: VirtualNavSection.allFiles);
+      final filesB = dbB.listNodes(section: VirtualNavSection.allFiles);
+      expect(filesA.length, 1);
+      expect(filesB.length, 1);
+      expect(filesA.single.id, expectedWinnerId);
+      expect(filesB.single.id, expectedWinnerId);
+
+      // Guard against orphaned backing_messages row during upsertTelegramFile
+      db.db.execute('PRAGMA foreign_keys = OFF;');
+      db.db.execute(
+        "INSERT INTO backing_messages(node_id, chat_id, message_id) VALUES ('orphan_id', 777001, 7777)",
+      );
+      db.db.execute('PRAGMA foreign_keys = ON;');
+      final recovered = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 7777,
+        name: 'Recovered.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 256,
+      );
+      expect(recovered.name, 'Recovered.pdf');
+    });
   });
 
   group('SavedMessagesSync, ChannelIndexer, RangeStreamServer & CacheManager', () {
@@ -397,6 +594,82 @@ void main() {
       sync2.dispose();
       sync3.dispose();
       await failingGw.dispose();
+    });
+
+    test('pull-before-push merges remote edits without clobbering and clears pendingChanges after sync', () async {
+      // Device A creates a folder, uploads initial index, then adds another file.
+      final syncA = SavedMessagesSync(db: db, gateway: gateway);
+      db.createFolder(name: 'DeviceAFolder');
+      await syncA.allowAndEnableCloudSync();
+      expect(syncA.currentStatus.pendingChanges, 0);
+      expect(syncA.currentStatus.dirty, isFalse);
+
+      // Device B starts from Device A's index.
+      final dbB = LocalDatabase.openInMemory();
+      addTearDown(dbB.close);
+      final syncB = SavedMessagesSync(db: dbB, gateway: gateway);
+      await syncB.initializeAndVerify(savedMessagesChatId: 777001);
+      expect(syncB.currentStatus.pendingChanges, 0);
+      expect(syncB.currentStatus.dirty, isFalse);
+
+      // Device A adds a new file and pushes a newer revision to the SAME message ID.
+      db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 4242,
+        name: 'FromDeviceA.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+      );
+      await syncA.pushNow();
+      expect(syncA.currentStatus.pendingChanges, 0);
+      expect(syncA.currentStatus.dirty, isFalse);
+      final revAfterA = db.revision;
+
+      // Device B edits a folder while stale (does not have FromDeviceA.pdf yet).
+      dbB.createFolder(name: 'DeviceBFolder');
+      expect(dbB.pendingRevisionCount, 1);
+
+      // Device B pushes: MUST pull Device A's snapshot first so FromDeviceA.pdf is preserved.
+      var remoteMergedCount = 0;
+      final syncB2 = SavedMessagesSync(
+        db: dbB,
+        gateway: gateway,
+        onRemoteMerged: () => remoteMergedCount++,
+      );
+      await syncB2.pushNow();
+      expect(remoteMergedCount, greaterThanOrEqualTo(1));
+      expect(syncB2.currentStatus.mode, SyncMode.cloudSynced);
+      expect(syncB2.currentStatus.pendingChanges, 0);
+      expect(syncB2.currentStatus.dirty, isFalse);
+      expect(dbB.revision, greaterThan(revAfterA));
+
+      // Device A pulls back: both folders and FromDeviceA.pdf exist with zero pending changes.
+      await syncA.pushNow();
+      expect(syncA.currentStatus.pendingChanges, 0);
+      expect(syncA.currentStatus.dirty, isFalse);
+      final rootFolderNames = db
+          .listNodes(section: VirtualNavSection.myFolders)
+          .where((n) => n.isFolder)
+          .map((n) => n.name)
+          .toList();
+      expect(rootFolderNames, containsAll(['DeviceAFolder', 'DeviceBFolder']));
+      expect(
+        db.listNodes(section: VirtualNavSection.allFiles).map((n) => n.name),
+        contains('FromDeviceA.pdf'),
+      );
+
+      // Re-running pushNow with no changes skips redundant upload.
+      final countingGw = _CountingUpsertGateway(gateway);
+      final syncNoOp = SavedMessagesSync(db: db, gateway: countingGw);
+      await syncNoOp.pushNow();
+      expect(countingGw.upsertCalls, 0);
+      expect(syncNoOp.currentStatus.pendingChanges, 0);
+      expect(syncNoOp.currentStatus.dirty, isFalse);
+
+      syncA.dispose();
+      syncB.dispose();
+      syncB2.dispose();
+      syncNoOp.dispose();
     });
 
     test('ChannelIndexer scans mounted sources into local SQLite', () async {
@@ -931,6 +1204,31 @@ class _FailingUpsertGateway extends DemoTelegramGateway {
       throw Exception('upload failed');
     }
     return super.upsertSavedMessagesIndex(
+      gzipBytes: gzipBytes,
+      existingMessageId: existingMessageId,
+    );
+  }
+}
+
+class _CountingUpsertGateway extends DemoTelegramGateway {
+  _CountingUpsertGateway(this._delegate);
+
+  final DemoTelegramGateway _delegate;
+  int upsertCalls = 0;
+
+  @override
+  Future<SavedIndexRemoteFile?> findSavedMessagesIndex({
+    int? knownMessageId,
+  }) =>
+      _delegate.findSavedMessagesIndex(knownMessageId: knownMessageId);
+
+  @override
+  Future<int> upsertSavedMessagesIndex({
+    required List<int> gzipBytes,
+    int? existingMessageId,
+  }) {
+    upsertCalls++;
+    return _delegate.upsertSavedMessagesIndex(
       gzipBytes: gzipBytes,
       existingMessageId: existingMessageId,
     );

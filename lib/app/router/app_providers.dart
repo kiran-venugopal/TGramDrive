@@ -510,7 +510,11 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     );
     await _streamServer!.start();
 
-    _sync = SavedMessagesSync(db: _db!, gateway: gateway);
+    _sync = SavedMessagesSync(
+      db: _db!,
+      gateway: gateway,
+      onRemoteMerged: refreshView,
+    );
     _syncSub = _sync!.statusStream.listen((s) {
       state = state.copyWith(syncStatus: s);
     });

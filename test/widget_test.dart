@@ -20,6 +20,7 @@ import 'package:tgramdrive/data/tdlib/telegram_gateway.dart';
 import 'package:tgramdrive/ui/screens/channel_selection_screen.dart';
 import 'package:tgramdrive/ui/screens/login_screen.dart';
 import 'package:tgramdrive/ui/screens/preview_screen.dart';
+import 'package:tgramdrive/ui/screens/settings_screen.dart';
 import 'package:tgramdrive/ui/screens/workspace_screen.dart';
 import 'package:tgramdrive/ui/widgets/status_banner.dart';
 import 'package:tgramdrive/ui/widgets/sync_permission_modal.dart';
@@ -890,6 +891,56 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
     await tester.pumpAndSettle();
     expect(tester.widget<TextField>(searchField).controller?.text, 'repor tes');
+  });
+
+  test('SettingsScreen.formatSyncSubtitle shows pending count when dirty and hides rev after sync', () {
+    final dirtyText = SettingsScreen.formatSyncSubtitle(const SyncStatus(
+      mode: SyncMode.cloudSynced,
+      enabled: true,
+      revision: 42,
+      pendingChanges: 3,
+      dirty: true,
+      lastSyncedAt: 1700000000000,
+    ));
+    expect(dirtyText, contains('Pending sync (3 changes)'));
+    expect(dirtyText, isNot(contains('rev 42')));
+
+    final singleDirtyText = SettingsScreen.formatSyncSubtitle(const SyncStatus(
+      mode: SyncMode.cloudSynced,
+      enabled: true,
+      revision: 43,
+      pendingChanges: 1,
+      dirty: true,
+    ));
+    expect(singleDirtyText, 'Pending sync (1 change)');
+
+    final syncingText = SettingsScreen.formatSyncSubtitle(const SyncStatus(
+      mode: SyncMode.syncing,
+      enabled: true,
+      revision: 43,
+      pendingChanges: 2,
+      dirty: true,
+    ));
+    expect(syncingText, 'Syncing 2 changes to Saved Messages...');
+
+    final syncedText = SettingsScreen.formatSyncSubtitle(const SyncStatus(
+      mode: SyncMode.cloudSynced,
+      enabled: true,
+      revision: 43,
+      pendingChanges: 0,
+      dirty: false,
+      lastSyncedAt: 1700000000000,
+    ));
+    expect(syncedText, startsWith('Synced at '));
+    expect(syncedText, isNot(contains('rev ')));
+    expect(syncedText, isNot(contains('change')));
+
+    final localOnlyText = SettingsScreen.formatSyncSubtitle(const SyncStatus(
+      mode: SyncMode.localOnly,
+      enabled: false,
+      revision: 43,
+    ));
+    expect(localOnlyText, 'Local only');
   });
 }
 
