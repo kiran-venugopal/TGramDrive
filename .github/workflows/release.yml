@@ -454,9 +454,10 @@ jobs:
 
           otool -L "$FRAMEWORKS_DIR/libtdjson.dylib"
           for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
-            codesign --force --sign - "$dylib"
+            codesign --force --sign - --timestamp=none "$dylib"
           done
-          codesign --force --deep --sign - "$APP_DIR"
+          codesign --force --sign - --entitlements macos/Runner/Release.entitlements --timestamp=none "$APP_DIR"
+          codesign -d --entitlements :- "$APP_DIR"
 
           mkdir -p release-assets
           ditto -c -k --sequesterRsrc --keepParent \

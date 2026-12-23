@@ -257,9 +257,13 @@ class _UploadDestinationDialogState extends State<UploadDestinationDialog> {
                     const Icon(Icons.inbox_rounded,
                         size: 16, color: TGramColors.brandBlue),
                     const SizedBox(width: 6),
-                    Text(
-                      'Channel: ${widget.writableSources.first.title}',
-                      style: Theme.of(context).textTheme.bodySmall,
+                    Expanded(
+                      child: Text(
+                        'Channel: ${widget.writableSources.first.title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
                     ),
                   ],
                 ),
@@ -268,10 +272,15 @@ class _UploadDestinationDialogState extends State<UploadDestinationDialog> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Destination folder',
-                    style: Theme.of(context).textTheme.labelMedium,
+                  Expanded(
+                    child: Text(
+                      'Destination folder',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelMedium,
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   TextButton.icon(
                     onPressed: () {
                       setState(() {
