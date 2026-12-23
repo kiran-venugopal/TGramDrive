@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Locale;
@@ -387,7 +388,8 @@ void main() {
 
       // Device A merges snapshot from B:
       // - singleA (untouched root) folds into singleB (in /Work) with offline pin preserved.
-      // - fileB, copySameFolder, copyOtherFolder are all preserved on A.
+      // - fileA (untouched root) folds into fileB (in /Work) with offline pin preserved,
+      //   while copySameFolder and copyOtherFolder are also preserved (3 total for 9001).
       db.mergeCompressedSnapshot(dbB.exportCompressedSnapshot());
 
       final singleMatches = db
@@ -407,9 +409,14 @@ void main() {
           .listNodes(section: VirtualNavSection.allFiles)
           .where((n) => n.backingMessage?.messageId == 9001)
           .toList();
+      expect(copyMatches.length, 3);
       expect(
         copyMatches.map((n) => n.id),
-        containsAll([fileB.id, copySameFolder.id, copyOtherFolder.id]),
+        unorderedEquals([fileB.id, copySameFolder.id, copyOtherFolder.id]),
+      );
+      expect(
+        db.getCacheEntries().where((e) => e.nodeId == fileB.id && e.isPinned).length,
+        1,
       );
 
       // Same-folder exact duplicate inside an older snapshot is also collapsed cleanly.
@@ -505,6 +512,174 @@ void main() {
         sizeBytes: 256,
       );
       expect(recovered.name, 'Recovered.pdf');
+    });
+
+    test('mergeCompressedSnapshot preserves tags across chained duplicate remaps', () {
+      // Local has L1 (star-less untouched root), while remote snapshot has two
+      // exact duplicates R1 (loses to L1 via UUID tie-break or score) and R2
+      // (starred, so beats L1), ensuring tags attached to R1 still reach R2.
+      final localNode = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 9100,
+        name: 'Chained.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1024,
+        createdAt: 1000,
+        bumpSyncRevision: false,
+      );
+      // Force R1 to lose to localNode by giving R1 a lexicographically larger ID
+      // with identical untouched metadata, and R2 to win by being starred.
+      final r1Id = 'zzzzzzzz-0000-7000-8000-000000000001';
+      final r2Id = 'zzzzzzzz-0000-7000-8000-000000000002';
+      final tagId = Formatters.newUuidV7();
+      final remoteSnapshot = gzip.encode(
+        utf8.encode(jsonEncode({
+          'format': 'tgramdrive_index.v1',
+          'revision': 5,
+          'mounted_sources': const [],
+          'tags': [
+            {'id': tagId, 'name': 'Important', 'color_hex': '#FF0000'},
+          ],
+          'fs_nodes': [
+            {
+              'id': r1Id,
+              'parent_id': null,
+              'source_chat_id': 777001,
+              'name': 'Chained.pdf',
+              'is_folder': 0,
+              'mime_type': 'application/pdf',
+              'size_bytes': 1024,
+              'is_starred': 0,
+              'is_offline_pinned': 0,
+              'is_trashed': 0,
+              'created_at': 1000,
+              'updated_at': 1000,
+            },
+            {
+              'id': r2Id,
+              'parent_id': null,
+              'source_chat_id': 777001,
+              'name': 'Chained.pdf',
+              'is_folder': 0,
+              'mime_type': 'application/pdf',
+              'size_bytes': 1024,
+              'is_starred': 1,
+              'is_offline_pinned': 0,
+              'is_trashed': 0,
+              'created_at': 1001,
+              'updated_at': 2000,
+            },
+          ],
+          'backing_messages': [
+            {'node_id': r1Id, 'chat_id': 777001, 'message_id': 9100},
+            {'node_id': r2Id, 'chat_id': 777001, 'message_id': 9100},
+          ],
+          'node_tags': [
+            {'node_id': r1Id, 'tag_id': tagId},
+          ],
+        })),
+      );
+
+      db.mergeCompressedSnapshot(remoteSnapshot);
+
+      final matches = db
+          .listNodes(section: VirtualNavSection.allFiles)
+          .where((n) => n.backingMessage?.messageId == 9100)
+          .toList();
+      expect(matches.length, 1);
+      expect(matches.single.id, r2Id);
+      expect(matches.single.id, isNot(localNode.id));
+      expect(matches.single.tags.map((t) => t.name), contains('Important'));
+    });
+
+    test('extractFileFromTdlibMessage ignores pending sending_state and sync index', () {
+      final pendingDoc = <String, dynamic>{
+        'id': 1048577,
+        'date': 1700000000,
+        'sending_state': {'@type': 'messageSendingStatePending'},
+        'content': {
+          '@type': 'messageDocument',
+          'document': {
+            'file_name': 'Uploading.mov',
+            'mime_type': 'video/quicktime',
+            'document': {'id': 55, 'size': 1024},
+          },
+        },
+      };
+      expect(extractFileFromTdlibMessage(777001, pendingDoc), isNull);
+
+      final syncIndexDoc = <String, dynamic>{
+        'id': 2097152,
+        'date': 1700000000,
+        'content': {
+          '@type': 'messageDocument',
+          'document': {
+            'file_name': 'tgramdrive_index.v1.db.gz',
+            'mime_type': 'application/gzip',
+            'document': {'id': 56, 'size': 512},
+          },
+        },
+      };
+      expect(extractFileFromTdlibMessage(777001, syncIndexDoc), isNull);
+
+      final committedDoc = <String, dynamic>{
+        'id': 3145728,
+        'date': 1700000000,
+        'content': {
+          '@type': 'messageDocument',
+          'document': {
+            'file_name': 'Report.pdf',
+            'mime_type': 'application/pdf',
+            'document': {'id': 57, 'size': 0, 'expected_size': 2048},
+          },
+        },
+      };
+      final parsed = extractFileFromTdlibMessage(777001, committedDoc);
+      expect(parsed, isNotNull);
+      expect(parsed!.messageId, 3145728);
+      expect(parsed.sizeBytes, 2048);
+    });
+
+    test('TdlibSendCommitTracker resolves server message_id and rejects timeout when required', () async {
+      final tracker = TdlibSendCommitTracker();
+
+      // Resolves tempId -> server message id on updateMessageSendSucceeded
+      final pendingSent = <String, dynamic>{
+        'id': 111,
+        'sending_state': {'@type': 'messageSendingStatePending'},
+      };
+      final future = tracker.awaitCommitted(
+        pendingSent,
+        timeout: const Duration(seconds: 5),
+        requireCommitted: true,
+      );
+      tracker.onSendSucceeded(111, {'id': 2097152});
+      final committed = await future;
+      expect(committed['id'], 2097152);
+
+      // Early commit before awaitCommitted still resolves server message id
+      tracker.onSendSucceeded(222, {'id': 4194304});
+      final earlyCommitted = await tracker.awaitCommitted(
+        {
+          'id': 222,
+          'sending_state': {'@type': 'messageSendingStatePending'},
+        },
+        requireCommitted: true,
+      );
+      expect(earlyCommitted['id'], 4194304);
+
+      // Timeout when requireCommitted=true throws instead of leaking tempId
+      await expectLater(
+        tracker.awaitCommitted(
+          {
+            'id': 333,
+            'sending_state': {'@type': 'messageSendingStatePending'},
+          },
+          timeout: const Duration(milliseconds: 20),
+          requireCommitted: true,
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
     });
   });
 

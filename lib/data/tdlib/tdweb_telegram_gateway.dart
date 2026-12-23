@@ -593,7 +593,7 @@ class TdwebTelegramGateway implements TelegramGateway {
       if (mid != null && (oldestId == null || mid < oldestId)) {
         oldestId = mid;
       }
-      final parsed = _extractFileFromMessage(chatId, m);
+      final parsed = extractFileFromTdlibMessage(chatId, m);
       if (parsed != null) {
         final sessionId = int.tryParse(parsed.telegramFileId ?? '');
         if (sessionId != null && sessionId > 0) {
@@ -607,115 +607,6 @@ class TdwebTelegramGateway implements TelegramGateway {
       rawCount: messages.length,
       oldestRawMessageId: oldestId,
     );
-  }
-
-  TelegramDiscoveredFile? _extractFileFromMessage(
-    int chatId,
-    Map<String, dynamic> msg,
-  ) {
-    final msgId = (msg['id'] as num?)?.toInt();
-    if (msgId == null) return null;
-    final dateSec = (msg['date'] as num?)?.toInt() ?? 0;
-    final content = msg['content'] as Map<String, dynamic>? ?? const {};
-    final cType = content['@type'] as String?;
-    final caption = (content['caption']?['text'] as String?) ?? '';
-
-    if (cType == 'messageDocument') {
-      final doc = content['document'] as Map<String, dynamic>;
-      final fileName = doc['file_name'] as String? ?? 'document_$msgId';
-      if (fileName == 'tgramdrive_index.v1.db.gz') return null;
-      final file = doc['document'] as Map<String, dynamic>;
-      return TelegramDiscoveredFile(
-        chatId: chatId,
-        messageId: msgId,
-        name: fileName,
-        mimeType: doc['mime_type'] as String? ?? 'application/octet-stream',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
-        createdAtMs: dateSec * 1000,
-        telegramFileId: '${file['id']}',
-        caption: caption,
-      );
-    }
-    if (cType == 'messageVideo') {
-      final video = content['video'] as Map<String, dynamic>;
-      final file = video['video'] as Map<String, dynamic>;
-      final fileName = (video['file_name'] as String?)?.isNotEmpty == true
-          ? video['file_name'] as String
-          : 'video_$msgId.mp4';
-      return TelegramDiscoveredFile(
-        chatId: chatId,
-        messageId: msgId,
-        name: fileName,
-        mimeType: video['mime_type'] as String? ?? 'video/mp4',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
-        createdAtMs: dateSec * 1000,
-        telegramFileId: '${file['id']}',
-        caption: caption,
-      );
-    }
-    if (cType == 'messageAnimation') {
-      final anim = content['animation'] as Map<String, dynamic>;
-      final file = anim['animation'] as Map<String, dynamic>;
-      final fileName = (anim['file_name'] as String?)?.isNotEmpty == true
-          ? anim['file_name'] as String
-          : 'animation_$msgId.mp4';
-      return TelegramDiscoveredFile(
-        chatId: chatId,
-        messageId: msgId,
-        name: fileName,
-        mimeType: anim['mime_type'] as String? ?? 'video/mp4',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
-        createdAtMs: dateSec * 1000,
-        telegramFileId: '${file['id']}',
-        caption: caption,
-      );
-    }
-    if (cType == 'messageAudio') {
-      final audio = content['audio'] as Map<String, dynamic>;
-      final file = audio['audio'] as Map<String, dynamic>;
-      final fileName = (audio['file_name'] as String?)?.isNotEmpty == true
-          ? audio['file_name'] as String
-          : 'audio_$msgId.mp3';
-      return TelegramDiscoveredFile(
-        chatId: chatId,
-        messageId: msgId,
-        name: fileName,
-        mimeType: audio['mime_type'] as String? ?? 'audio/mpeg',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
-        createdAtMs: dateSec * 1000,
-        telegramFileId: '${file['id']}',
-        caption: caption,
-      );
-    }
-    if (cType == 'messagePhoto') {
-      final photo = content['photo'] as Map<String, dynamic>;
-      final sizes = (photo['sizes'] as List<dynamic>? ?? const [])
-          .whereType<Map<String, dynamic>>()
-          .toList();
-      if (sizes.isEmpty) return null;
-      Map<String, dynamic> largest = sizes.last;
-      var maxPixels = 0;
-      for (final s in sizes) {
-        final pixels = ((s['width'] as num?)?.toInt() ?? 0) *
-            ((s['height'] as num?)?.toInt() ?? 0);
-        if (pixels >= maxPixels) {
-          maxPixels = pixels;
-          largest = s;
-        }
-      }
-      final file = largest['photo'] as Map<String, dynamic>;
-      return TelegramDiscoveredFile(
-        chatId: chatId,
-        messageId: msgId,
-        name: 'photo_$msgId.jpg',
-        mimeType: 'image/jpeg',
-        sizeBytes: (file['size'] as num?)?.toInt() ?? 0,
-        createdAtMs: dateSec * 1000,
-        telegramFileId: '${file['id']}',
-        caption: caption,
-      );
-    }
-    return null;
   }
 
   Future<int> _savedMessagesChatId() async {
@@ -886,6 +777,9 @@ class TdwebTelegramGateway implements TelegramGateway {
     final sent = jsonDecode(raw.toDart) as Map<String, dynamic>;
     if (sent['@type'] == 'error') {
       throw Exception(sent['message'] as String? ?? 'Upload failed');
+    }
+    if (sent['sending_state'] != null) {
+      throw StateError('Uploaded message was not committed by Telegram.');
     }
     final doc = sent['content']?['document'] as Map<String, dynamic>?;
     final fileObj = doc?['document'] as Map<String, dynamic>?;

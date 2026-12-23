@@ -547,3 +547,208 @@ abstract class TelegramGateway {
     required int messageId,
   });
 }
+
+int tdlibFileSizeOf(Map<String, dynamic> file) {
+  final size = (file['size'] as num?)?.toInt() ?? 0;
+  if (size > 0) return size;
+  return (file['expected_size'] as num?)?.toInt() ?? 0;
+}
+
+/// Extracts a [TelegramDiscoveredFile] from a TDLib `message` map.
+///
+/// Skips uncommitted/failed outgoing messages (`sending_state != null`) and
+/// TGramDrive's own `tgramdrive_index.v1.db.gz` sync snapshots so neither is
+/// indexed into `fs_nodes`.
+TelegramDiscoveredFile? extractFileFromTdlibMessage(
+  int chatId,
+  Map<String, dynamic> msg,
+) {
+  if (msg['sending_state'] != null) return null;
+  final msgId = (msg['id'] as num?)?.toInt();
+  if (msgId == null) return null;
+  final dateSec = (msg['date'] as num?)?.toInt() ?? 0;
+  final content = msg['content'] as Map<String, dynamic>? ?? const {};
+  final cType = content['@type'] as String?;
+  final caption = (content['caption']?['text'] as String?) ?? '';
+
+  if (cType == 'messageDocument') {
+    final doc = content['document'] as Map<String, dynamic>;
+    final fileName = doc['file_name'] as String? ?? 'document_$msgId';
+    if (fileName == 'tgramdrive_index.v1.db.gz') return null;
+    final file = doc['document'] as Map<String, dynamic>;
+    return TelegramDiscoveredFile(
+      chatId: chatId,
+      messageId: msgId,
+      name: fileName,
+      mimeType: doc['mime_type'] as String? ?? 'application/octet-stream',
+      sizeBytes: tdlibFileSizeOf(file),
+      createdAtMs: dateSec * 1000,
+      telegramFileId: '${file['id']}',
+      caption: caption,
+    );
+  }
+
+  if (cType == 'messageVideo') {
+    final video = content['video'] as Map<String, dynamic>;
+    final file = video['video'] as Map<String, dynamic>;
+    final fileName = (video['file_name'] as String?)?.isNotEmpty == true
+        ? video['file_name'] as String
+        : 'video_$msgId.mp4';
+    return TelegramDiscoveredFile(
+      chatId: chatId,
+      messageId: msgId,
+      name: fileName,
+      mimeType: video['mime_type'] as String? ?? 'video/mp4',
+      sizeBytes: tdlibFileSizeOf(file),
+      createdAtMs: dateSec * 1000,
+      telegramFileId: '${file['id']}',
+      caption: caption,
+    );
+  }
+
+  if (cType == 'messageAnimation') {
+    final anim = content['animation'] as Map<String, dynamic>;
+    final file = anim['animation'] as Map<String, dynamic>;
+    final fileName = (anim['file_name'] as String?)?.isNotEmpty == true
+        ? anim['file_name'] as String
+        : 'animation_$msgId.mp4';
+    return TelegramDiscoveredFile(
+      chatId: chatId,
+      messageId: msgId,
+      name: fileName,
+      mimeType: anim['mime_type'] as String? ?? 'video/mp4',
+      sizeBytes: tdlibFileSizeOf(file),
+      createdAtMs: dateSec * 1000,
+      telegramFileId: '${file['id']}',
+      caption: caption,
+    );
+  }
+
+  if (cType == 'messageAudio') {
+    final audio = content['audio'] as Map<String, dynamic>;
+    final file = audio['audio'] as Map<String, dynamic>;
+    final fileName = (audio['file_name'] as String?)?.isNotEmpty == true
+        ? audio['file_name'] as String
+        : 'audio_$msgId.mp3';
+    return TelegramDiscoveredFile(
+      chatId: chatId,
+      messageId: msgId,
+      name: fileName,
+      mimeType: audio['mime_type'] as String? ?? 'audio/mpeg',
+      sizeBytes: tdlibFileSizeOf(file),
+      createdAtMs: dateSec * 1000,
+      telegramFileId: '${file['id']}',
+      caption: caption,
+    );
+  }
+
+  if (cType == 'messagePhoto') {
+    final photo = content['photo'] as Map<String, dynamic>;
+    final sizes = (photo['sizes'] as List<dynamic>? ?? const [])
+        .whereType<Map<String, dynamic>>()
+        .toList();
+    if (sizes.isEmpty) return null;
+    var largest = sizes.last;
+    var maxPixels = 0;
+    for (final s in sizes) {
+      final pixels = ((s['width'] as num?)?.toInt() ?? 0) *
+          ((s['height'] as num?)?.toInt() ?? 0);
+      if (pixels >= maxPixels) {
+        maxPixels = pixels;
+        largest = s;
+      }
+    }
+    final file = largest['photo'] as Map<String, dynamic>;
+    return TelegramDiscoveredFile(
+      chatId: chatId,
+      messageId: msgId,
+      name: 'photo_$msgId.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: tdlibFileSizeOf(file),
+      createdAtMs: dateSec * 1000,
+      telegramFileId: '${file['id']}',
+      caption: caption,
+    );
+  }
+
+  return null;
+}
+
+/// Tracks `updateMessageSendSucceeded` / `updateMessageSendFailed` updates so
+/// outgoing uploads resolve to their server-assigned `message_id` instead of
+/// falling back to a temporary local TDLib ID.
+class TdlibSendCommitTracker {
+  final Map<int, Completer<Map<String, dynamic>>> _pending = {};
+  final Map<int, Map<String, dynamic>> _earlyCommitted = {};
+  final Map<int, String> _earlyFailed = {};
+
+  void onSendSucceeded(
+    int oldMessageId,
+    Map<String, dynamic> committedMessage,
+  ) {
+    final completer = _pending.remove(oldMessageId);
+    if (completer != null) {
+      if (!completer.isCompleted) {
+        completer.complete(committedMessage);
+      }
+    } else {
+      _earlyCommitted[oldMessageId] = committedMessage;
+    }
+  }
+
+  void onSendFailed(int oldMessageId, String errorMessage) {
+    final completer = _pending.remove(oldMessageId);
+    if (completer != null) {
+      if (!completer.isCompleted) {
+        completer.completeError(Exception(errorMessage));
+      }
+    } else {
+      _earlyFailed[oldMessageId] = errorMessage;
+    }
+  }
+
+  Future<Map<String, dynamic>> awaitCommitted(
+    Map<String, dynamic> sent, {
+    Duration timeout = const Duration(seconds: 60),
+    bool requireCommitted = false,
+  }) async {
+    if (sent['sending_state'] == null) return sent;
+    final tempId = (sent['id'] as num?)?.toInt();
+    if (tempId == null) {
+      if (requireCommitted) {
+        throw StateError('Uploaded message is missing an ID while sending.');
+      }
+      return sent;
+    }
+    final earlyCommit = _earlyCommitted.remove(tempId);
+    if (earlyCommit != null) return earlyCommit;
+    final earlyErr = _earlyFailed.remove(tempId);
+    if (earlyErr != null) throw Exception(earlyErr);
+    final c = Completer<Map<String, dynamic>>();
+    _pending[tempId] = c;
+    return c.future.timeout(
+      timeout,
+      onTimeout: () {
+        _pending.remove(tempId);
+        if (requireCommitted) {
+          throw TimeoutException(
+            'Timed out waiting for Telegram to commit uploaded message ($tempId).',
+            timeout,
+          );
+        }
+        return sent;
+      },
+    );
+  }
+
+  void clear() {
+    for (final c in _pending.values) {
+      if (!c.isCompleted) {
+        c.completeError(StateError('TDLib gateway disposed while sending.'));
+      }
+    }
+    _pending.clear();
+    _earlyCommitted.clear();
+    _earlyFailed.clear();
+  }
+}

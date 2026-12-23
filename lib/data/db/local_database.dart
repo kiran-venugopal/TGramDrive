@@ -1495,6 +1495,27 @@ class LocalDatabase {
               n['id'] as String,
         };
 
+        final remoteExactKeysByMsg = <(int, int), Set<(String?, String, bool)>>{};
+        for (final n in remoteNodes) {
+          if ((n['is_folder'] as int? ?? 0) == 1) continue;
+          final nid = n['id'] as String?;
+          final rawName = n['name'] as String?;
+          if (nid == null || nid.isEmpty || rawName == null) continue;
+          final rb = remoteBackingByNodeId[nid];
+          final chatId = (rb?['chat_id'] as num?)?.toInt();
+          final messageId = (rb?['message_id'] as num?)?.toInt();
+          if (chatId == null || messageId == null) continue;
+          final safeBase = Formatters.isValidNodeName(rawName)
+              ? rawName.trim()
+              : Formatters.sanitizeFileName(rawName, fallback: 'item_$nid');
+          final rawParentId = n['parent_id'] as String?;
+          final pId = rawParentId == nid ? null : rawParentId;
+          final isTrashed = (n['is_trashed'] as int? ?? 0) == 1;
+          remoteExactKeysByMsg
+              .putIfAbsent((chatId, messageId), () => {})
+              .add((pId, safeBase.toLowerCase(), isTrashed));
+        }
+
         final localNodeIds = <String>{
           for (final r in db.select('SELECT id FROM fs_nodes'))
             r['id'] as String,
@@ -1576,16 +1597,31 @@ class LocalDatabase {
                       break;
                     }
                   }
-                  // 2. Cross-location auto-index duplicate: both sides have only
-                  // a single node for this message, neither shares the other's ID,
-                  // and at least one is still an untouched root auto-index.
+                  // 2. Cross-location auto-index duplicate:
+                  // - Either both sides have a single non-matching node for this message
+                  //   and at least one is an untouched root auto-index, OR
+                  // - Local only has a single untouched root auto-index while remote
+                  //   already holds organized/copyReference nodes without an exact root match.
                   if (matchedLocal == null &&
                       candidates.length == 1 &&
-                      (remoteBackingCountByMsg[msgKey] ?? 0) == 1 &&
-                      !remoteNodeIds.contains(candidates.first.id) &&
-                      (_isUntouchedAutoIndex(candidates.first) ||
-                          _isUntouchedAutoIndex(remoteCandidate))) {
-                    matchedLocal = candidates.first;
+                      !remoteNodeIds.contains(candidates.first.id)) {
+                    final localOnly = candidates.first;
+                    final remoteCount = remoteBackingCountByMsg[msgKey] ?? 0;
+                    final localHasExactRemoteMatch =
+                        (remoteExactKeysByMsg[msgKey] ?? const {}).contains((
+                      localOnly.parentId,
+                      localOnly.name.toLowerCase(),
+                      localOnly.isTrashed,
+                    ));
+                    final canCollapseSingleRemote = remoteCount == 1 &&
+                        (_isUntouchedAutoIndex(localOnly) ||
+                            _isUntouchedAutoIndex(remoteCandidate));
+                    final canCollapseIntoMultiRemote = remoteCount > 1 &&
+                        _isUntouchedAutoIndex(localOnly) &&
+                        !localHasExactRemoteMatch;
+                    if (canCollapseSingleRemote || canCollapseIntoMultiRemote) {
+                      matchedLocal = localOnly;
+                    }
                   }
 
                   if (matchedLocal != null) {
@@ -1594,6 +1630,13 @@ class LocalDatabase {
                       matchedLocal,
                     );
                     if (!remoteWins) {
+                      final remoteSha = n['sha256'] as String?;
+                      if (remoteSha != null && remoteSha.isNotEmpty) {
+                        db.execute(
+                          'UPDATE fs_nodes SET sha256 = COALESCE(sha256, ?) WHERE id = ?',
+                          [remoteSha, matchedLocal.id],
+                        );
+                      }
                       idRemap[id] = matchedLocal.id;
                       continue;
                     }
@@ -1626,6 +1669,12 @@ class LocalDatabase {
                       ],
                     );
                     _migrateAndDeleteNodeInTx(matchedLocal.id, id);
+                    for (final entry in idRemap.entries.toList()) {
+                      if (entry.value == matchedLocal.id) {
+                        idRemap[entry.key] = id;
+                      }
+                    }
+                    idRemap[matchedLocal.id] = id;
                     localNodeIds.remove(matchedLocal.id);
                     localNodeIds.add(id);
                     candidates.remove(matchedLocal);

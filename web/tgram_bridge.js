@@ -3,6 +3,8 @@
 (function () {
   const clients = new Map();
   const pendingMessageSends = new Map(); // clientId -> Map<tempMsgId, {resolve, reject, timer}>
+  const earlyCommittedMessages = new Map(); // clientId -> Map<tempMsgId, message>
+  const earlyFailedMessages = new Map(); // clientId -> Map<tempMsgId, errorMessage>
   const pendingFileDownloads = new Map(); // clientId -> Map<fileId, Set<{resolve, reject, timer}>>
   const activeStreamMetas = new Map(); // nodeId -> stream metadata for SW recovery
   const fileLocks = new Map(); // fileKey -> tail Promise to serialize TDLib downloadFile per file
@@ -93,17 +95,30 @@
         map.delete(oldId);
         clearTimeout(entry.timer);
         entry.resolve(update.message);
+      } else if (oldId !== undefined && oldId !== null && update.message) {
+        let early = earlyCommittedMessages.get(clientId);
+        if (!early) {
+          early = new Map();
+          earlyCommittedMessages.set(clientId, early);
+        }
+        early.set(oldId, update.message);
       }
     } else if (update['@type'] === 'updateMessageSendFailed') {
       const map = pendingMessageSends.get(clientId);
       const oldId = update.old_message_id;
+      const errMsg = update.error_message || `Send failed (${update.error_code || 500})`;
       if (map && map.has(oldId)) {
         const entry = map.get(oldId);
         map.delete(oldId);
         clearTimeout(entry.timer);
-        entry.reject(
-          new Error(update.error_message || `Send failed (${update.error_code || 500})`)
-        );
+        entry.reject(new Error(errMsg));
+      } else if (oldId !== undefined && oldId !== null) {
+        let earlyErr = earlyFailedMessages.get(clientId);
+        if (!earlyErr) {
+          earlyErr = new Map();
+          earlyFailedMessages.set(clientId, earlyErr);
+        }
+        earlyErr.set(oldId, errMsg);
       }
     } else if (update['@type'] === 'updateFile' && update.file) {
       const file = update.file;
@@ -119,9 +134,27 @@
     }
   }
 
-  function awaitCommittedMessage(clientId, sentMsg, timeoutMs = 60000) {
+  function awaitCommittedMessage(
+    clientId,
+    sentMsg,
+    timeoutMs = 60000,
+    requireCommitted = false
+  ) {
     if (!sentMsg || !sentMsg.sending_state) {
       return Promise.resolve(sentMsg);
+    }
+    const tempId = sentMsg.id;
+    const early = earlyCommittedMessages.get(clientId);
+    if (early && early.has(tempId)) {
+      const committed = early.get(tempId);
+      early.delete(tempId);
+      return Promise.resolve(committed);
+    }
+    const earlyErr = earlyFailedMessages.get(clientId);
+    if (earlyErr && earlyErr.has(tempId)) {
+      const errMsg = earlyErr.get(tempId);
+      earlyErr.delete(tempId);
+      return Promise.reject(new Error(errMsg));
     }
     let map = pendingMessageSends.get(clientId);
     if (!map) {
@@ -129,10 +162,13 @@
       pendingMessageSends.set(clientId, map);
     }
     return new Promise((resolve, reject) => {
-      const tempId = sentMsg.id;
       const timer = setTimeout(() => {
         map.delete(tempId);
-        resolve(sentMsg);
+        if (requireCommitted) {
+          reject(new Error(`Timed out waiting for Telegram to commit uploaded message (${tempId}).`));
+        } else {
+          resolve(sentMsg);
+        }
       }, timeoutMs);
       map.set(tempId, { resolve, reject, timer });
     });
@@ -465,6 +501,8 @@
     for (const [id, client] of clients.entries()) {
       clients.delete(id);
       pendingMessageSends.delete(id);
+      earlyCommittedMessages.delete(id);
+      earlyFailedMessages.delete(id);
       pendingFileDownloads.delete(id);
       try {
         // Close BroadcastChannel synchronously without starting an async IDBFS sync
@@ -480,6 +518,8 @@
     for (const [id, client] of clients.entries()) {
       clients.delete(id);
       pendingMessageSends.delete(id);
+      earlyCommittedMessages.delete(id);
+      earlyFailedMessages.delete(id);
       pendingFileDownloads.delete(id);
       try {
         if (client.channel && typeof client.channel.close === 'function') {
@@ -604,8 +644,13 @@
             },
           },
         });
-        const committed = await awaitCommittedMessage(clientId, sent);
-        return JSON.stringify(committed || sent || {});
+        const committed = await awaitCommittedMessage(
+          clientId,
+          sent,
+          4 * 60 * 60 * 1000,
+          true
+        );
+        return JSON.stringify(committed || {});
       } catch (err) {
         if (err && typeof err === 'object' && err['@type'] === 'error') {
           return JSON.stringify(err);
