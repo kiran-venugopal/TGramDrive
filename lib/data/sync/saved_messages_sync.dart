@@ -13,12 +13,14 @@ class SavedMessagesSync {
     required this.gateway,
     this.debounceDuration = const Duration(seconds: 3),
     this.maxWaitDuration = const Duration(seconds: 15),
+    this.onRemoteMerged,
   });
 
   final LocalDatabase db;
   final TelegramGateway gateway;
   final Duration debounceDuration;
   final Duration maxWaitDuration;
+  final void Function()? onRemoteMerged;
 
   final _statusController = StreamController<SyncStatus>.broadcast();
   SyncStatus _status = const SyncStatus();
@@ -27,7 +29,6 @@ class SavedMessagesSync {
   Timer? _maxWaitTimer;
   bool _pushing = false;
   bool _pendingPushAfterCurrent = false;
-  int? _savedMessagesChatId;
 
   Stream<SyncStatus> get statusStream => _statusController.stream;
   SyncStatus get currentStatus => _status;
@@ -43,13 +44,12 @@ class SavedMessagesSync {
   /// - If cloud sync is enabled, checks whether `saved_msg_index_id` still exists.
   /// - If fresh device (revision == 0), checks Saved Messages for an existing index.
   Future<void> initializeAndVerify({int? savedMessagesChatId}) async {
-    _savedMessagesChatId = savedMessagesChatId;
     final enabled = db.isCloudSyncEnabled;
     final msgId = db.savedMsgIndexId;
     final rev = db.revision;
     AppLogger.instance.info(
       'Sync',
-      'Startup sync check (enabled=$enabled, rev=$rev, knownMsgId=$msgId, onboarded=${db.hasCompletedOnboarding})',
+      'Startup sync check (enabled=$enabled, rev=$rev, pending=${db.pendingRevisionCount}, knownMsgId=$msgId, onboarded=${db.hasCompletedOnboarding})',
     );
 
     if (!enabled) {
@@ -62,17 +62,24 @@ class SavedMessagesSync {
             db.setMeta('cloud_sync_enabled', 'true');
             db.setMeta('saved_msg_index_id', remote.messageId.toString());
             db.setMeta('onboarding_completed', 'true');
+            final pending = db.pendingRevisionCount;
             AppLogger.instance.info(
               'Sync',
-              'Fresh device probe merged remote index (msgId=${remote.messageId}, ${remote.bytes.length} bytes, rev=${db.revision})',
+              'Fresh device probe merged remote index (msgId=${remote.messageId}, ${remote.bytes.length} bytes, rev=${db.revision}, pending=$pending)',
             );
+            onRemoteMerged?.call();
             _emit(SyncStatus(
               mode: SyncMode.cloudSynced,
               enabled: true,
               revision: db.revision,
+              pendingChanges: pending,
+              dirty: pending > 0,
               lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
               savedMessageIndexId: remote.messageId,
             ));
+            if (pending > 0) {
+              schedulePush();
+            }
             return;
           }
           AppLogger.instance.info(
@@ -91,6 +98,7 @@ class SavedMessagesSync {
             : SyncMode.notConfigured,
         enabled: false,
         revision: rev,
+        pendingChanges: 0,
       ));
       return;
     }
@@ -100,14 +108,17 @@ class SavedMessagesSync {
     try {
       final remote = await gateway.findSavedMessagesIndex(knownMessageId: msgId);
       if (remote == null && msgId != null) {
+        final pending = db.pendingRevisionCount;
         AppLogger.instance.warn(
           'Sync',
-          'Startup sync missing remote index (knownMsgId=$msgId, rev=$rev)',
+          'Startup sync missing remote index (knownMsgId=$msgId, rev=$rev, pending=$pending)',
         );
         _emit(SyncStatus(
           mode: SyncMode.missingRemoteIndex,
           enabled: true,
           revision: rev,
+          pendingChanges: pending,
+          dirty: pending > 0,
           savedMessageIndexId: msgId,
           statusMessage:
               'Working from local cache — index file not found in Saved Messages.',
@@ -117,26 +128,36 @@ class SavedMessagesSync {
       if (remote != null) {
         db.mergeCompressedSnapshot(remote.bytes);
         db.setMeta('saved_msg_index_id', remote.messageId.toString());
+        final pending = db.pendingRevisionCount;
         AppLogger.instance.info(
           'Sync',
-          'Startup sync merged remote index (msgId=${remote.messageId}, ${remote.bytes.length} bytes, rev=${db.revision})',
+          'Startup sync merged remote index (msgId=${remote.messageId}, ${remote.bytes.length} bytes, rev=${db.revision}, pending=$pending)',
         );
+        onRemoteMerged?.call();
         _emit(SyncStatus(
           mode: SyncMode.cloudSynced,
           enabled: true,
           revision: db.revision,
+          pendingChanges: pending,
+          dirty: pending > 0,
           lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
           savedMessageIndexId: remote.messageId,
         ));
+        if (pending > 0) {
+          schedulePush();
+        }
       } else {
+        final pending = db.pendingRevisionCount;
         AppLogger.instance.info(
           'Sync',
-          'Startup sync ready (no remote index yet, rev=${db.revision})',
+          'Startup sync ready (no remote index yet, rev=${db.revision}, pending=$pending)',
         );
         _emit(SyncStatus(
           mode: SyncMode.cloudSynced,
           enabled: true,
           revision: db.revision,
+          pendingChanges: pending,
+          dirty: pending > 0,
           savedMessageIndexId: msgId,
         ));
       }
@@ -148,6 +169,7 @@ class SavedMessagesSync {
       _emit(_status.copyWith(
         mode: SyncMode.floodWait,
         enabled: true,
+        pendingChanges: db.pendingRevisionCount,
         floodWaitSeconds: fw.seconds,
         statusMessage: 'Telegram rate limit: retrying sync in ${fw.seconds}s.',
       ));
@@ -156,6 +178,7 @@ class SavedMessagesSync {
       _emit(_status.copyWith(
         mode: SyncMode.error,
         enabled: true,
+        pendingChanges: db.pendingRevisionCount,
         statusMessage: 'Sync check paused: $e',
       ));
     }
@@ -165,28 +188,12 @@ class SavedMessagesSync {
   Future<void> allowAndEnableCloudSync() async {
     AppLogger.instance.info(
       'Sync',
-      'Enabling cloud sync (rev=${db.revision}, knownMsgId=${db.savedMsgIndexId})',
+      'Enabling cloud sync (rev=${db.revision}, pending=${db.pendingRevisionCount}, knownMsgId=${db.savedMsgIndexId})',
     );
     db.setMeta('cloud_sync_enabled', 'true');
     db.setMeta('onboarding_completed', 'true');
-    // If an index file already exists in Saved Messages (from another device or session),
-    // merge it first and edit that message instead of creating a duplicate.
-    try {
-      final remote = await gateway.findSavedMessagesIndex(
-        knownMessageId: db.savedMsgIndexId,
-      );
-      if (remote != null) {
-        db.mergeCompressedSnapshot(remote.bytes);
-        db.setMeta('saved_msg_index_id', remote.messageId.toString());
-        AppLogger.instance.info(
-          'Sync',
-          'Merged existing Saved Messages index (msgId=${remote.messageId}, rev=${db.revision})',
-        );
-      }
-    } catch (e, st) {
-      AppLogger.instance.warn('Sync', 'Pre-enable remote lookup failed: $e');
-      AppLogger.instance.error('Sync', e, st);
-    }
+    // pushNow() pulls and merges any existing Saved Messages index first
+    // and edits it in-place instead of creating a duplicate.
     await pushNow(createIfMissing: true);
   }
 
@@ -201,6 +208,7 @@ class SavedMessagesSync {
       mode: SyncMode.localOnly,
       enabled: false,
       revision: db.revision,
+      pendingChanges: 0,
       dirty: false,
     ));
   }
@@ -209,12 +217,13 @@ class SavedMessagesSync {
   Future<void> restoreToSavedMessages() async {
     AppLogger.instance.info(
       'Sync',
-      'Restoring index to Saved Messages (rev=${db.revision})',
+      'Restoring index to Saved Messages (rev=${db.revision}, pending=${db.pendingRevisionCount})',
     );
     db.setMeta('cloud_sync_enabled', 'true');
     db.deleteMeta('saved_msg_index_id');
     _emit(_status.copyWith(
       enabled: true,
+      pendingChanges: db.pendingRevisionCount,
       bannerDismissed: false,
       clearStatusMessage: true,
     ));
@@ -232,17 +241,20 @@ class SavedMessagesSync {
         mode: SyncMode.localOnly,
         enabled: false,
         revision: db.revision,
+        pendingChanges: 0,
       ));
       return;
     }
+    final pending = db.pendingRevisionCount;
     AppLogger.instance.info(
       'Sync',
-      'Scheduled debounced sync push (rev=${db.revision})',
+      'Scheduled debounced sync push (rev=${db.revision}, pending=$pending)',
     );
     _emit(_status.copyWith(
       enabled: true,
       dirty: true,
       revision: db.revision,
+      pendingChanges: pending,
     ));
 
     _debounceTimer?.cancel();
@@ -264,7 +276,7 @@ class SavedMessagesSync {
       _pendingPushAfterCurrent = true;
       AppLogger.instance.info(
         'Sync',
-        'Sync push already in progress; queued follow-up (rev=${db.revision})',
+        'Sync push already in progress; queued follow-up (rev=${db.revision}, pending=${db.pendingRevisionCount})',
       );
       return;
     }
@@ -272,11 +284,12 @@ class SavedMessagesSync {
     _pendingPushAfterCurrent = false;
     AppLogger.instance.info(
       'Sync',
-      'Starting sync push (rev=${db.revision}, createIfMissing=$createIfMissing, knownMsgId=${db.savedMsgIndexId})',
+      'Starting sync push (rev=${db.revision}, pending=${db.pendingRevisionCount}, createIfMissing=$createIfMissing, knownMsgId=${db.savedMsgIndexId})',
     );
     _emit(_status.copyWith(
       mode: SyncMode.syncing,
       enabled: true,
+      pendingChanges: db.pendingRevisionCount,
       clearFloodWait: true,
       clearStatusMessage: true,
     ));
@@ -284,64 +297,89 @@ class SavedMessagesSync {
     try {
       final knownMsgId = db.savedMsgIndexId;
       int? effectiveMsgId = knownMsgId;
-      if (knownMsgId != null && !createIfMissing) {
-        var exists = false;
-        if (_savedMessagesChatId != null) {
-          exists = await gateway.checkMessageExists(
-            chatId: _savedMessagesChatId!,
-            messageId: knownMsgId,
-          );
-        }
-        if (!exists) {
-          final remote = await gateway.findSavedMessagesIndex(
-            knownMessageId: knownMsgId,
-          );
-          if (remote == null) {
-            // Index file was removed from Saved Messages -> Graceful Local Fallback!
-            AppLogger.instance.warn(
-              'Sync',
-              'Push paused: index msgId=$knownMsgId missing from Saved Messages',
-            );
-            _emit(SyncStatus(
-              mode: SyncMode.missingRemoteIndex,
-              enabled: true,
-              revision: db.revision,
-              savedMessageIndexId: knownMsgId,
-              dirty: true,
-              statusMessage:
-                  'Working from local cache — index file not found in Saved Messages.',
-            ));
-            return;
-          }
-          effectiveMsgId = remote.messageId;
-        }
+      // Always check & merge the remote Saved Messages index before pushing so
+      // edits/files from another device are never overwritten in-place.
+      final remote = await gateway.findSavedMessagesIndex(
+        knownMessageId: knownMsgId,
+      );
+      if (remote == null && knownMsgId != null && !createIfMissing) {
+        // Index file was removed from Saved Messages -> Graceful Local Fallback!
+        final pending = db.pendingRevisionCount;
+        AppLogger.instance.warn(
+          'Sync',
+          'Push paused: index msgId=$knownMsgId missing from Saved Messages',
+        );
+        _emit(SyncStatus(
+          mode: SyncMode.missingRemoteIndex,
+          enabled: true,
+          revision: db.revision,
+          pendingChanges: pending,
+          savedMessageIndexId: knownMsgId,
+          dirty: true,
+          statusMessage:
+              'Working from local cache — index file not found in Saved Messages.',
+        ));
+        return;
       }
 
+      if (remote != null) {
+        effectiveMsgId = remote.messageId;
+        db.mergeCompressedSnapshot(remote.bytes);
+        db.setMeta('saved_msg_index_id', remote.messageId.toString());
+        onRemoteMerged?.call();
+        if (db.pendingRevisionCount == 0) {
+          AppLogger.instance.info(
+            'Sync',
+            'Already up to date after merging remote index (msgId=${remote.messageId}, rev=${db.revision})',
+          );
+          _emit(SyncStatus(
+            mode: SyncMode.cloudSynced,
+            enabled: true,
+            revision: db.revision,
+            pendingChanges: 0,
+            lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
+            savedMessageIndexId: remote.messageId,
+            dirty: false,
+          ));
+          return;
+        }
+      } else {
+        effectiveMsgId = null;
+      }
+
+      // Capture revision before exporting so concurrent edits during upload
+      // remain marked pending until the follow-up push finishes.
+      final pushedRevision = db.revision;
       final gzipBytes = db.exportCompressedSnapshot();
       final newMsgId = await gateway.upsertSavedMessagesIndex(
         gzipBytes: gzipBytes,
-        existingMessageId: createIfMissing ? knownMsgId : effectiveMsgId,
+        existingMessageId: effectiveMsgId,
       );
       db.setMeta('saved_msg_index_id', newMsgId.toString());
-      db.setMeta('base_revision', db.revision.toString());
+      if (pushedRevision > db.baseRevision) {
+        db.setMeta('base_revision', pushedRevision.toString());
+      }
+      final remainingPending = db.pendingRevisionCount;
       AppLogger.instance.info(
         'Sync',
-        'Pushed tgramdrive_index.v1.db.gz rev ${db.revision} (msgId=$newMsgId, ${gzipBytes.length} bytes)',
+        'Pushed tgramdrive_index.v1.db.gz rev $pushedRevision (msgId=$newMsgId, ${gzipBytes.length} bytes, remainingPending=$remainingPending)',
       );
 
       _emit(SyncStatus(
         mode: SyncMode.cloudSynced,
         enabled: true,
         revision: db.revision,
+        pendingChanges: remainingPending,
         lastSyncedAt: DateTime.now().millisecondsSinceEpoch,
         savedMessageIndexId: newMsgId,
-        dirty: false,
+        dirty: remainingPending > 0,
       ));
     } on FloodWaitException catch (fw, st) {
       AppLogger.instance.error('Sync', fw, st);
       _emit(_status.copyWith(
         mode: SyncMode.floodWait,
         enabled: true,
+        pendingChanges: db.pendingRevisionCount,
         floodWaitSeconds: fw.seconds,
         dirty: true,
         statusMessage: 'Rate limited by Telegram. Pausing ${fw.seconds}s.',
@@ -354,6 +392,7 @@ class SavedMessagesSync {
       _emit(_status.copyWith(
         mode: SyncMode.error,
         enabled: true,
+        pendingChanges: db.pendingRevisionCount,
         dirty: true,
         statusMessage: 'Sync failed (local data safe): $e',
       ));
