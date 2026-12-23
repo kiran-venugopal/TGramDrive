@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.4] - 2026-12-23
+
+### Added
+- Desktop camera capture dialog and mobile camera capture integration for uploading photos and videos.
+
+### Fixed
+- Prevented slow/large uploads from falling back to temporary local TDLib `message_id`s on commit timeout, skipped pending/failed outgoing messages (`sending_state != null`) during channel indexing, and improved cross-device snapshot merge deduplication for `copyReference` and chained duplicate tag remaps.
+- Deduplicated cross-device auto-indexed files while preserving intentional virtual copies and offline pins, and cleared pending sync revision counters accurately after sync.
+- Serialized per-file TDLib downloads and retried transient cancellations during video streaming.
+- Hardened loopback `RangeStreamServer`, Web streaming Service Worker, Android/iOS share intents, secret storage, and snapshot merge sanitization.
+
 ## [1.0.3] - 2026-12-21
 
 ### Fixed
