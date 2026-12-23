@@ -45,6 +45,12 @@
 	</array>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Use Face ID to unlock TGramDrive</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Use the camera to capture photos and videos to upload to TGramDrive</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Use the microphone when recording videos to upload to TGramDrive</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Access your photo library to upload photos and videos to TGramDrive</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

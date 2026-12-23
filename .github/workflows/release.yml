@@ -307,6 +307,8 @@ jobs:
             libgtk-3-dev liblzma-dev libstdc++-12-dev \
             libsecret-1-dev libjsoncpp-dev \
             libmpv-dev mpv libepoxy-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            gstreamer1.0-plugins-good \
             gperf libssl-dev zlib1g-dev
 
       - name: Restore cached libtdjson.so
@@ -454,9 +456,10 @@ jobs:
 
           otool -L "$FRAMEWORKS_DIR/libtdjson.dylib"
           for dylib in "$FRAMEWORKS_DIR"/*.dylib; do
-            codesign --force --sign - "$dylib"
+            codesign --force --sign - --timestamp=none "$dylib"
           done
-          codesign --force --deep --sign - "$APP_DIR"
+          codesign --force --sign - --entitlements macos/Runner/Release.entitlements --timestamp=none "$APP_DIR"
+          codesign -d --entitlements :- "$APP_DIR"
 
           mkdir -p release-assets
           ditto -c -k --sequesterRsrc --keepParent \

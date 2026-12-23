@@ -7,10 +7,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path/path.dart' as p;
 
 import '../../app/router/app_providers.dart';
 import '../../app/theme/tgram_colors.dart';
 import '../../app/theme/tgram_typography.dart';
+import '../../core/utils/app_logger.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/models/fs_node.dart';
 import '../../data/models/source_channel.dart';
@@ -18,6 +21,7 @@ import '../../data/models/sync_status.dart';
 import '../../data/models/transfer_task.dart';
 import '../../data/sharing/app_link_handler.dart';
 import '../widgets/account_menu_sheet.dart';
+import '../widgets/camera_capture_dialog.dart';
 import '../widgets/create_folder_dialog.dart';
 import '../widgets/file_actions_sheet.dart';
 import '../widgets/file_icon_tile.dart';
@@ -67,6 +71,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   bool _isDraggingOver = false;
   bool _isPromptingUpload = false;
+  bool _isPickingFiles = false;
   bool _speedDialOpen = false;
   bool _isMobileScrolled = false;
   _FilesFilterChip _filesChip = _FilesFilterChip.all;
@@ -231,31 +236,198 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     String? initialFolderIdOverride,
     FileType fileType = FileType.any,
   }) async {
-    final files = await FilePicker.pickFiles(type: fileType);
-    if (files.isEmpty) return;
+    if (_isPickingFiles) return;
+    _isPickingFiles = true;
     final items = <UploadSourceItem>[];
-    for (final f in files) {
-      if (kIsWeb) {
-        final bytes = await f.readAsBytes();
-        items.add(UploadSourceItem(
-          fileName: f.name,
-          sizeBytes: f.lengthSync() ?? bytes.length,
-          bytes: bytes,
-        ));
-      } else if (f.path != null) {
-        final size = f.lengthSync() ?? (await f.length()) ?? 0;
-        items.add(UploadSourceItem(
-          fileName: f.name,
-          sizeBytes: size,
-          localPath: f.path,
-        ));
+    try {
+      final files = await FilePicker.pickFiles(type: fileType);
+      if (files.isEmpty) return;
+      for (final f in files) {
+        if (kIsWeb) {
+          final bytes = await f.readAsBytes();
+          items.add(UploadSourceItem(
+            fileName: f.name,
+            sizeBytes: f.lengthSync() ?? bytes.length,
+            bytes: bytes,
+          ));
+        } else if (f.path != null) {
+          final size = f.lengthSync() ?? (await f.length()) ?? 0;
+          items.add(UploadSourceItem(
+            fileName: f.name,
+            sizeBytes: size,
+            localPath: f.path,
+          ));
+        } else {
+          final bytes = await f.readAsBytes();
+          items.add(UploadSourceItem(
+            fileName: f.name,
+            sizeBytes: f.lengthSync() ?? bytes.length,
+            bytes: bytes,
+          ));
+        }
       }
+    } on PlatformException catch (e, st) {
+      AppLogger.instance.error('Upload', e, st);
+      if (mounted) {
+        final detail = e.message?.trim().isNotEmpty == true
+            ? e.message!.trim()
+            : e.code;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open file picker: $detail')),
+        );
+      }
+      return;
+    } catch (e, st) {
+      AppLogger.instance.error('Upload', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not select files: $e')),
+        );
+      }
+      return;
+    } finally {
+      _isPickingFiles = false;
     }
-    if (items.isEmpty) return;
+    if (!mounted || items.isEmpty) return;
     await _promptUploadDestinationAndRun(
       items,
       initialFolderIdOverride: initialFolderIdOverride,
     );
+  }
+
+  Future<void> _openCameraPickerSheet() async {
+    final usesNativeMobileCamera = kIsWeb ||
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    if (!usesNativeMobileCamera) {
+      await _openDesktopCameraDialog();
+      return;
+    }
+
+    final isVideo = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const ValueKey('camera_take_photo_option'),
+              leading: const Icon(Icons.photo_camera_rounded),
+              title: const Text('Take photo'),
+              onTap: () => Navigator.of(ctx).pop(false),
+            ),
+            ListTile(
+              key: const ValueKey('camera_record_video_option'),
+              leading: const Icon(Icons.videocam_rounded),
+              title: const Text('Record video'),
+              onTap: () => Navigator.of(ctx).pop(true),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (isVideo == null || !mounted) return;
+    await _captureFromCamera(isVideo: isVideo);
+  }
+
+  Future<UploadSourceItem> _toCameraUploadItem(
+    XFile captured, {
+    required bool isVideo,
+  }) async {
+    final fallbackExt = isVideo ? 'mp4' : 'jpg';
+    final fallbackPrefix = isVideo ? 'video' : 'photo';
+    final baseName = captured.name.trim().isNotEmpty
+        ? captured.name.trim()
+        : (captured.path.trim().isNotEmpty ? p.basename(captured.path) : '');
+    final fileName = baseName.isNotEmpty
+        ? baseName
+        : '${fallbackPrefix}_${DateTime.now().millisecondsSinceEpoch}.$fallbackExt';
+
+    if (kIsWeb) {
+      final bytes = await captured.readAsBytes();
+      return UploadSourceItem(
+        fileName: fileName,
+        sizeBytes: bytes.length,
+        bytes: bytes,
+      );
+    }
+    final size = await captured.length();
+    return UploadSourceItem(
+      fileName: fileName,
+      sizeBytes: size,
+      localPath: captured.path,
+    );
+  }
+
+  Future<void> _openDesktopCameraDialog({bool initialVideoMode = false}) async {
+    if (_isPickingFiles || !mounted) return;
+    _isPickingFiles = true;
+    UploadSourceItem? item;
+    try {
+      final result = await showDialog<CameraCaptureResult>(
+        context: context,
+        builder: (_) => CameraCaptureDialog(
+          initialVideoMode: initialVideoMode,
+        ),
+      );
+      if (result == null) return;
+      item = await _toCameraUploadItem(
+        result.file,
+        isVideo: result.isVideo,
+      );
+    } catch (e, st) {
+      AppLogger.instance.error('Camera', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open camera: $e')),
+        );
+      }
+      return;
+    } finally {
+      _isPickingFiles = false;
+    }
+    if (!mounted) return;
+    await _promptUploadDestinationAndRun([item]);
+  }
+
+  Future<void> _captureFromCamera({required bool isVideo}) async {
+    if (_isPickingFiles) return;
+    _isPickingFiles = true;
+    UploadSourceItem? item;
+    try {
+      final picker = ImagePicker();
+      final captured = isVideo
+          ? await picker.pickVideo(source: ImageSource.camera)
+          : await picker.pickImage(source: ImageSource.camera);
+      if (captured == null) return;
+
+      item = await _toCameraUploadItem(captured, isVideo: isVideo);
+    } on PlatformException catch (e, st) {
+      AppLogger.instance.error('Upload', e, st);
+      if (mounted) {
+        final detail = e.message?.trim().isNotEmpty == true
+            ? e.message!.trim()
+            : e.code;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open camera: $detail')),
+        );
+      }
+      return;
+    } catch (e, st) {
+      AppLogger.instance.error('Upload', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not capture media: $e')),
+        );
+      }
+      return;
+    } finally {
+      _isPickingFiles = false;
+    }
+    if (!mounted) return;
+    await _promptUploadDestinationAndRun([item]);
   }
 
   Future<void> _promptUploadDestinationAndRun(
@@ -924,8 +1096,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
               onToggleSpeedDial: (open) =>
                   setState(() => _speedDialOpen = open),
               onCreateFolder: _showCreateFolderDialog,
-              onPickMedia: () =>
-                  _pickAndUploadFiles(fileType: FileType.media),
+              onPickMedia: _openCameraPickerSheet,
               onUploadFile: _pickAndUploadFiles,
             ),
           ),
@@ -1487,6 +1658,19 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                   ),
                 ),
                 const Spacer(),
+                OutlinedButton.icon(
+                  key: const ValueKey('desktop_camera_button_media'),
+                  onPressed: _openDesktopCameraDialog,
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(
+                      color: p.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                    shape: const StadiumBorder(),
+                  ),
+                  icon: const Icon(Icons.photo_camera_rounded, size: 17),
+                  label: const Text('Camera'),
+                ),
+                const SizedBox(width: 8),
                 FilledButton.icon(
                   onPressed: () =>
                       _pickAndUploadFiles(fileType: FileType.media),
@@ -1869,6 +2053,18 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                     label: const Text('Empty Trash'),
                   )
                 else if (isDesktop) ...[
+                  OutlinedButton.icon(
+                    key: const ValueKey('desktop_camera_button_files'),
+                    onPressed: _openDesktopCameraDialog,
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                          color: p.outlineVariant.withValues(alpha: 0.6)),
+                      shape: const StadiumBorder(),
+                    ),
+                    icon: const Icon(Icons.photo_camera_rounded, size: 17),
+                    label: const Text('Camera'),
+                  ),
+                  const SizedBox(width: 8),
                   OutlinedButton.icon(
                     onPressed: _showCreateFolderDialog,
                     style: OutlinedButton.styleFrom(
