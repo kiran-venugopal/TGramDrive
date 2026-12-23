@@ -21,6 +21,7 @@ import '../../data/models/sync_status.dart';
 import '../../data/models/transfer_task.dart';
 import '../../data/sharing/app_link_handler.dart';
 import '../widgets/account_menu_sheet.dart';
+import '../widgets/camera_capture_dialog.dart';
 import '../widgets/create_folder_dialog.dart';
 import '../widgets/file_actions_sheet.dart';
 import '../widgets/file_icon_tile.dart';
@@ -295,11 +296,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
   }
 
   Future<void> _openCameraPickerSheet() async {
-    final supportsCamera = kIsWeb ||
+    final usesNativeMobileCamera = kIsWeb ||
         defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS;
-    if (!supportsCamera) {
-      await _pickAndUploadFiles(fileType: FileType.media);
+    if (!usesNativeMobileCamera) {
+      await _openDesktopCameraDialog();
       return;
     }
 
@@ -331,6 +332,66 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     await _captureFromCamera(isVideo: isVideo);
   }
 
+  Future<UploadSourceItem> _toCameraUploadItem(
+    XFile captured, {
+    required bool isVideo,
+  }) async {
+    final fallbackExt = isVideo ? 'mp4' : 'jpg';
+    final fallbackPrefix = isVideo ? 'video' : 'photo';
+    final baseName = captured.name.trim().isNotEmpty
+        ? captured.name.trim()
+        : (captured.path.trim().isNotEmpty ? p.basename(captured.path) : '');
+    final fileName = baseName.isNotEmpty
+        ? baseName
+        : '${fallbackPrefix}_${DateTime.now().millisecondsSinceEpoch}.$fallbackExt';
+
+    if (kIsWeb) {
+      final bytes = await captured.readAsBytes();
+      return UploadSourceItem(
+        fileName: fileName,
+        sizeBytes: bytes.length,
+        bytes: bytes,
+      );
+    }
+    final size = await captured.length();
+    return UploadSourceItem(
+      fileName: fileName,
+      sizeBytes: size,
+      localPath: captured.path,
+    );
+  }
+
+  Future<void> _openDesktopCameraDialog({bool initialVideoMode = false}) async {
+    if (_isPickingFiles || !mounted) return;
+    _isPickingFiles = true;
+    UploadSourceItem? item;
+    try {
+      final result = await showDialog<CameraCaptureResult>(
+        context: context,
+        builder: (_) => CameraCaptureDialog(
+          initialVideoMode: initialVideoMode,
+        ),
+      );
+      if (result == null) return;
+      item = await _toCameraUploadItem(
+        result.file,
+        isVideo: result.isVideo,
+      );
+    } catch (e, st) {
+      AppLogger.instance.error('Camera', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not open camera: $e')),
+        );
+      }
+      return;
+    } finally {
+      _isPickingFiles = false;
+    }
+    if (!mounted) return;
+    await _promptUploadDestinationAndRun([item]);
+  }
+
   Future<void> _captureFromCamera({required bool isVideo}) async {
     if (_isPickingFiles) return;
     _isPickingFiles = true;
@@ -342,32 +403,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
           : await picker.pickImage(source: ImageSource.camera);
       if (captured == null) return;
 
-      final fallbackExt = isVideo ? 'mp4' : 'jpg';
-      final fallbackPrefix = isVideo ? 'video' : 'photo';
-      final baseName = captured.name.trim().isNotEmpty
-          ? captured.name.trim()
-          : (captured.path.trim().isNotEmpty
-              ? p.basename(captured.path)
-              : '');
-      final fileName = baseName.isNotEmpty
-          ? baseName
-          : '${fallbackPrefix}_${DateTime.now().millisecondsSinceEpoch}.$fallbackExt';
-
-      if (kIsWeb) {
-        final bytes = await captured.readAsBytes();
-        item = UploadSourceItem(
-          fileName: fileName,
-          sizeBytes: bytes.length,
-          bytes: bytes,
-        );
-      } else {
-        final size = await captured.length();
-        item = UploadSourceItem(
-          fileName: fileName,
-          sizeBytes: size,
-          localPath: captured.path,
-        );
-      }
+      item = await _toCameraUploadItem(captured, isVideo: isVideo);
     } on PlatformException catch (e, st) {
       AppLogger.instance.error('Upload', e, st);
       if (mounted) {
@@ -1622,6 +1658,19 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                   ),
                 ),
                 const Spacer(),
+                OutlinedButton.icon(
+                  key: const ValueKey('desktop_camera_button_media'),
+                  onPressed: _openDesktopCameraDialog,
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(
+                      color: p.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                    shape: const StadiumBorder(),
+                  ),
+                  icon: const Icon(Icons.photo_camera_rounded, size: 17),
+                  label: const Text('Camera'),
+                ),
+                const SizedBox(width: 8),
                 FilledButton.icon(
                   onPressed: () =>
                       _pickAndUploadFiles(fileType: FileType.media),
@@ -2004,6 +2053,18 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                     label: const Text('Empty Trash'),
                   )
                 else if (isDesktop) ...[
+                  OutlinedButton.icon(
+                    key: const ValueKey('desktop_camera_button_files'),
+                    onPressed: _openDesktopCameraDialog,
+                    style: OutlinedButton.styleFrom(
+                      side: BorderSide(
+                          color: p.outlineVariant.withValues(alpha: 0.6)),
+                      shape: const StadiumBorder(),
+                    ),
+                    icon: const Icon(Icons.photo_camera_rounded, size: 17),
+                    label: const Text('Camera'),
+                  ),
+                  const SizedBox(width: 8),
                   OutlinedButton.icon(
                     onPressed: _showCreateFolderDialog,
                     style: OutlinedButton.styleFrom(
