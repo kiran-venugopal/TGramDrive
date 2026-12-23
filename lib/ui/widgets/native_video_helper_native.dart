@@ -10,7 +10,7 @@ Future<void> configurePlatformMediaPlayer(Player player) async {
     await platform.setProperty('hwdec', 'auto-safe');
     await platform.setProperty('demuxer-lavf-probesize', '5000000');
     await platform.setProperty('demuxer-lavf-analyzeduration', '5.0');
-    await platform.setProperty('network-timeout', '30');
+    await platform.setProperty('network-timeout', '60');
     await platform.setProperty(
       'stream-lavf-o',
       'reconnect=1,reconnect_streamed=1,reconnect_delay_max=5',

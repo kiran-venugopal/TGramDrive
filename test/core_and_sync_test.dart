@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tgramdrive/core/config/telegram_config.dart';
 import 'package:tgramdrive/core/security/secure_store.dart';
+import 'package:tgramdrive/core/utils/app_logger.dart';
 import 'package:tgramdrive/core/utils/countries.dart';
 import 'package:tgramdrive/core/utils/flood_wait.dart';
 import 'package:tgramdrive/core/utils/formatters.dart';
@@ -539,6 +540,102 @@ void main() {
       await server.stop();
     });
 
+    test('RangeStreamServer returns 502 without Content-Range and logs chunk errors', () async {
+      final video = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 106,
+        name: 'VID_test.mp4',
+        mimeType: 'video/mp4',
+        sizeBytes: 1024,
+      );
+      final chunkGw = _ChunkTestGateway()
+        ..handler = (_, _, _) async =>
+            throw Exception('File download has failed or was canceled');
+      final server = RangeStreamServer(chunkGw);
+      await server.start();
+      final uri = server.registerAndGetStreamUri(video);
+      final client = HttpClient();
+
+      final beforeCount = AppLogger.instance.entries.length;
+      final req = await client.getUrl(uri);
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-');
+      final res = await req.close();
+      await res.drain<void>();
+
+      expect(res.statusCode, HttpStatus.badGateway);
+      expect(res.headers.value(HttpHeaders.contentRangeHeader), isNull);
+      expect(res.contentLength, 0);
+      final newLogs = AppLogger.instance.entries.sublist(beforeCount);
+      expect(
+        newLogs.any((e) =>
+            e.tag == 'StreamServer' &&
+            e.message.contains('VID_test.mp4') &&
+            e.message.contains('File download has failed or was canceled')),
+        isTrue,
+      );
+
+      client.close(force: true);
+      await server.stop();
+      await chunkGw.dispose();
+    });
+
+    test('RangeStreamServer returns 502 on empty initial chunk for non-empty file', () async {
+      final video = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 107,
+        name: 'VID_empty.mp4',
+        mimeType: 'video/mp4',
+        sizeBytes: 1024,
+      );
+      final chunkGw = _ChunkTestGateway()..handler = (_, _, _) async => const [];
+      final server = RangeStreamServer(chunkGw);
+      await server.start();
+      final uri = server.registerAndGetStreamUri(video);
+      final client = HttpClient();
+
+      final req = await client.getUrl(uri);
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-127');
+      final res = await req.close();
+      await res.drain<void>();
+
+      expect(res.statusCode, HttpStatus.badGateway);
+      expect(res.headers.value(HttpHeaders.contentRangeHeader), isNull);
+      expect(res.contentLength, 0);
+
+      client.close(force: true);
+      await server.stop();
+      await chunkGw.dispose();
+    });
+
+    test('RangeStreamServer streams unknown-size files with 200 chunked response', () async {
+      final video = db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 108,
+        name: 'VID_unknown_size.mp4',
+        mimeType: 'video/mp4',
+        sizeBytes: 0,
+      );
+      final payload = List<int>.generate(64, (i) => i);
+      final chunkGw = _ChunkTestGateway()
+        ..handler = (_, offset, _) async => offset == 0 ? payload : const [];
+      final server = RangeStreamServer(chunkGw);
+      await server.start();
+      final uri = server.registerAndGetStreamUri(video);
+      final client = HttpClient();
+
+      final req = await client.getUrl(uri);
+      req.headers.set(HttpHeaders.rangeHeader, 'bytes=0-');
+      final res = await req.close();
+      final body = await res.fold<List<int>>([], (a, b) => a..addAll(b));
+
+      expect(res.statusCode, HttpStatus.ok);
+      expect(body, payload);
+
+      client.close(force: true);
+      await server.stop();
+      await chunkGw.dispose();
+    });
+
     test('CacheManager evicts unpinned LRU entries while preserving offline pins', () async {
       final cm = CacheManager(
         db: db,
@@ -933,6 +1030,30 @@ class _FailingUpsertGateway extends DemoTelegramGateway {
     return super.upsertSavedMessagesIndex(
       gzipBytes: gzipBytes,
       existingMessageId: existingMessageId,
+    );
+  }
+}
+
+class _ChunkTestGateway extends DemoTelegramGateway {
+  Future<List<int>> Function(int messageId, int offset, int count)? handler;
+
+  @override
+  Future<List<int>> readFileChunk({
+    required int chatId,
+    required int messageId,
+    required int offset,
+    required int count,
+    String? telegramFileId,
+  }) async {
+    if (handler != null) {
+      return await handler!(messageId, offset, count);
+    }
+    return super.readFileChunk(
+      chatId: chatId,
+      messageId: messageId,
+      offset: offset,
+      count: count,
+      telegramFileId: telegramFileId,
     );
   }
 }
