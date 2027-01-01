@@ -4,6 +4,11 @@ Zero-backend, local-first Telegram-backed virtual file manager built with **Flut
 
 TGramDrive connects directly to Telegram data centers via MTProto (`TDLib` over Dart FFI on native platforms, `tdweb.js` WASM on Web) and stores your virtual folder tree, full-text index, tags, and notes in a local **SQLite** database (`WAL` + `FTS5` on native, `sqlite3.wasm` + IndexedDB VFS on Web).
 
+<img width="2688" height="1530" alt="Gemini_Generated_Image_4a2d6ffbaf5fb565-clean" src="https://github.com/user-attachments/assets/ed74f94c-223e-42a0-9789-54367b324cb4" />
+<img width="2688" height="1530" alt="Gemini_Generated_Image_4a2d6ffbaf5fb565 (2)-clean" src="https://github.com/user-attachments/assets/6a73d838-b374-4582-9756-bf9d394a4cfe" />
+<img width="2688" height="1530" alt="Gemini_Generated_Image_4a2d6ffbaf5fb565 (1)-clean" src="https://github.com/user-attachments/assets/cc67a1e3-9b37-4dd5-b2bc-d4ebb67b4058" />
+
+
 ---
 
 ## Features & Architecture Highlights
