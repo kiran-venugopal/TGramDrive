@@ -22,6 +22,7 @@ import 'package:tgramdrive/ui/screens/login_screen.dart';
 import 'package:tgramdrive/ui/screens/preview_screen.dart';
 import 'package:tgramdrive/ui/screens/settings_screen.dart';
 import 'package:tgramdrive/ui/screens/workspace_screen.dart';
+import 'package:tgramdrive/ui/widgets/name_conflict_dialog.dart';
 import 'package:tgramdrive/ui/widgets/status_banner.dart';
 import 'package:tgramdrive/ui/widgets/sync_permission_modal.dart';
 import 'package:tgramdrive/ui/widgets/upload_drop_panel.dart';
@@ -942,6 +943,272 @@ void main() {
     ));
     expect(localOnlyText, 'Local only');
   });
+
+  testWidgets(
+      'NameConflictDialog handles multiple folder & file conflicts and validates duplicates',
+      (tester) async {
+    Map<String, String>? resolved;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: TGramTheme.dark(),
+        home: Scaffold(
+          body: Builder(
+            builder: (ctx) => Center(
+              child: ElevatedButton(
+                onPressed: () async {
+                  resolved = await showDialog<Map<String, String>>(
+                    context: ctx,
+                    builder: (_) => const NameConflictDialog(
+                      conflicts: [
+                        NameConflictEntry(
+                          id: 'c1',
+                          originalName: 'Invoices',
+                          suggestedName: 'Invoices (Conflict Copy)',
+                          isFolder: true,
+                          locationLabel: 'My Folders',
+                          existingSiblingNames: {'Invoices'},
+                        ),
+                        NameConflictEntry(
+                          id: 'c2',
+                          originalName: 'Report.pdf',
+                          suggestedName: 'Report (2).pdf',
+                          isFolder: false,
+                          locationLabel: 'My Folders',
+                          existingSiblingNames: {'Report.pdf'},
+                        ),
+                      ],
+                    ),
+                  );
+                },
+                child: const Text('Open Conflicts'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Conflicts'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('2 Name Conflicts'), findsOneWidget);
+    expect(find.text('Invoices'), findsOneWidget);
+    expect(find.text('Report.pdf'), findsOneWidget);
+
+    // Entering an existing sibling name shows inline validation error & disables Apply
+    await tester.enterText(
+      find.byKey(const ValueKey('conflict_name_field_c1')),
+      'Invoices',
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('"Invoices" already exists in My Folders.'),
+      findsOneWidget,
+    );
+    final applyBtnDisabled = tester.widget<FilledButton>(
+      find.byKey(const ValueKey('conflict_apply_button')),
+    );
+    expect(applyBtnDisabled.onPressed, isNull);
+
+    // Choose unique custom names for both conflicts
+    await tester.enterText(
+      find.byKey(const ValueKey('conflict_name_field_c1')),
+      'Invoices_DeviceB',
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('conflict_name_field_c2')),
+      'Report_Final.pdf',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('conflict_apply_button')));
+    await tester.pumpAndSettle();
+
+    expect(resolved, equals({
+      'c1': 'Invoices_DeviceB',
+      'c2': 'Report_Final.pdf',
+    }));
+  });
+
+  testWidgets(
+      'Mobile scroll floats left menu and right profile buttons with transparent top bar',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final largeCtrl = _LargeWorkspaceController();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureStoreProvider
+              .overrideWithValue(SecureStore(MemorySecretStore())),
+          authProvider.overrideWith(_StubReadyAuthController.new),
+          workspaceProvider.overrideWith(() => largeCtrl),
+          settingsProvider.overrideWith(_StubSettingsController.new),
+        ],
+        child: const TGramDriveApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Scroll down to trigger floating top buttons
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -350));
+    await tester.pumpAndSettle();
+
+    // Both left menu button and right profile button are still visible and unobstructed
+    expect(find.byIcon(Icons.menu_rounded), findsOneWidget);
+    expect(find.byKey(const ValueKey('top_bar_account_button')), findsOneWidget);
+
+    // Top bar background fades out and stops intercepting touches when scrolled
+    final topBarIgnore = tester.widget<IgnorePointer>(
+      find.ancestor(
+        of: find.text('TGramDrive'),
+        matching: find.byType(IgnorePointer),
+      ).first,
+    );
+    expect(topBarIgnore.ignoring, isTrue);
+
+    // Tapping an item scrolled into the transparent area between the floating buttons must hit the item!
+    var tappedItemInTopArea = false;
+    for (var i = 0; i < 20; i++) {
+      final itemFinder = find.text('Item_$i.bin');
+      if (itemFinder.evaluate().isEmpty) continue;
+      final rect = tester.getRect(itemFinder);
+      if (rect.top >= 0 && rect.bottom <= 60) {
+        await tester.tapAt(Offset(195, rect.center.dy));
+        await tester.pumpAndSettle();
+        tappedItemInTopArea = true;
+        break;
+      }
+    }
+    expect(tappedItemInTopArea, isTrue);
+    expect(find.byType(PreviewScreen), findsOneWidget);
+  });
+
+  testWidgets(
+      'ChannelSelectionScreen settings mode allows unmounting sources down to 0',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final editCtrl = _SettingsEditWorkspaceController();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureStoreProvider
+              .overrideWithValue(SecureStore(MemorySecretStore())),
+          authProvider.overrideWith(_StubReadyAuthController.new),
+          workspaceProvider.overrideWith(() => editCtrl),
+          settingsProvider.overrideWith(_StubSettingsController.new),
+        ],
+        child: const MaterialApp(
+          home: ChannelSelectionScreen(isSettingsEdit: true),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Mount 1 sources'), findsOneWidget);
+    await tester.tap(find.text('Deselect all'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Unmount all sources'), findsOneWidget);
+    await tester.tap(find.text('Unmount all sources'));
+    await tester.pumpAndSettle();
+
+    expect(editCtrl.updatedChannels, isEmpty);
+  });
+
+  testWidgets(
+      'Profile picture renders in top bar, AccountMenuSheet, and SettingsScreen when available',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureStoreProvider
+              .overrideWithValue(SecureStore(MemorySecretStore())),
+          authProvider.overrideWith(_PhotoReadyAuthController.new),
+          workspaceProvider.overrideWith(_StubWorkspaceController.new),
+          settingsProvider.overrideWith(_StubSettingsController.new),
+        ],
+        child: const TGramDriveApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Top bar profile button renders MemoryImage instead of initials
+    final topBarBtn = find.byKey(const ValueKey('top_bar_account_button'));
+    expect(topBarBtn, findsOneWidget);
+    expect(
+      find.descendant(of: topBarBtn, matching: find.byType(Image)),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: topBarBtn, matching: find.text('AR')),
+      findsNothing,
+    );
+
+    // Open AccountMenuSheet -> profile picture rendered
+    await tester.tap(topBarBtn);
+    await tester.pumpAndSettle();
+    expect(find.text('Alex Rivera'), findsOneWidget);
+    expect(find.byType(Image), findsAtLeastNWidgets(2));
+
+    // Open SettingsScreen -> profile picture rendered
+    await tester.tap(find.text('Settings & Storage Cache'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsScreen), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(SettingsScreen),
+        matching: find.byType(Image),
+      ),
+      findsOneWidget,
+    );
+  });
+}
+
+class _PhotoReadyAuthController extends AuthController {
+  @override
+  AuthState build() => AuthState(
+        step: AuthStep.ready,
+        user: const TelegramUser(id: 777001, firstName: 'Alex', lastName: 'Rivera'),
+        profilePhotoBytes: _SenderStubWorkspaceController._png1x1,
+        usingDemoGateway: true,
+      );
+}
+
+class _SettingsEditWorkspaceController extends _OnboardingWorkspaceController {
+  List<SourceChannel>? updatedChannels;
+
+  @override
+  WorkspaceState build() => const WorkspaceState(
+        initialized: true,
+        onboardingCompleted: true,
+        mountedSources: [
+          SourceChannel(
+            chatId: 1000,
+            accessHash: 0,
+            title: 'Saved Messages',
+            sourceType: SourceType.savedMessages,
+            canPost: true,
+            canDelete: true,
+          ),
+        ],
+      );
+
+  @override
+  Future<void> updateMountedChannels(List<SourceChannel> selectedChannels) async {
+    updatedChannels = List<SourceChannel>.from(selectedChannels);
+  }
 }
 
 class _MixedSourcesWorkspaceController extends _OnboardingWorkspaceController {

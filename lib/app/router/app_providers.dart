@@ -108,6 +108,7 @@ class WorkspaceState {
     this.totalFolders = 0,
     this.totalBytes = 0,
     this.recentSearches = const [],
+    this.pendingNameConflicts = const [],
     this.errorToast,
   });
 
@@ -134,6 +135,7 @@ class WorkspaceState {
   final int totalFolders;
   final int totalBytes;
   final List<String> recentSearches;
+  final List<SyncNameConflict> pendingNameConflicts;
   final String? errorToast;
 
   FsNode? get inspectedNode {
@@ -171,6 +173,7 @@ class WorkspaceState {
     int? totalFolders,
     int? totalBytes,
     List<String>? recentSearches,
+    List<SyncNameConflict>? pendingNameConflicts,
     String? errorToast,
     bool clearToast = false,
   }) {
@@ -202,6 +205,7 @@ class WorkspaceState {
       totalFolders: totalFolders ?? this.totalFolders,
       totalBytes: totalBytes ?? this.totalBytes,
       recentSearches: recentSearches ?? this.recentSearches,
+      pendingNameConflicts: pendingNameConflicts ?? this.pendingNameConflicts,
       errorToast: clearToast ? null : (errorToast ?? this.errorToast),
     );
   }
@@ -365,8 +369,19 @@ class AuthController extends Notifier<AuthState> {
       if (next.errorMessage != null && next.errorMessage!.isNotEmpty) {
         AppLogger.instance.error('Auth', next.errorMessage!);
       }
-      state = next;
+      final preservedPhoto = (next.step == AuthStep.ready &&
+              next.user != null &&
+              state.user?.id == next.user!.id)
+          ? state.profilePhotoBytes
+          : null;
+      state = next.copyWith(
+        profilePhotoBytes: preservedPhoto,
+        clearProfilePhoto: preservedPhoto == null,
+      );
       if (next.step == AuthStep.ready && next.user != null) {
+        if (preservedPhoto == null) {
+          unawaited(_loadProfilePhoto(next.user!.id));
+        }
         try {
           await ref.read(secureStoreProvider).upsertAccount(
                 SecureAccountRecord(
@@ -406,6 +421,20 @@ class AuthController extends Notifier<AuthState> {
         errorMessage: 'Failed to initialize Telegram client: $e',
       );
     }
+  }
+
+  Future<void> _loadProfilePhoto(int expectedUserId) async {
+    final gw = _gateway;
+    if (gw == null) return;
+    try {
+      final bytes = await gw.downloadMyProfilePhoto();
+      if (bytes != null &&
+          bytes.isNotEmpty &&
+          state.step == AuthStep.ready &&
+          state.user?.id == expectedUserId) {
+        state = state.copyWith(profilePhotoBytes: bytes);
+      }
+    } catch (_) {}
   }
 
   Future<void> submitPhone(String phone) => _gateway!.submitPhoneNumber(phone);
@@ -514,6 +543,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       db: _db!,
       gateway: gateway,
       onRemoteMerged: refreshView,
+      onNameConflicts: _enqueueNameConflicts,
     );
     _syncSub = _sync!.statusStream.listen((s) {
       state = state.copyWith(syncStatus: s);
@@ -523,6 +553,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       db: _db!,
       gateway: gateway,
       onIndexedBatch: refreshView,
+      onRelinked: () => _sync?.schedulePush(),
     );
     _indexerSub = _indexer!.progressStream.listen((p) {
       state = state.copyWith(indexerProgress: p);
@@ -638,10 +669,96 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   Future<void> updateMountedChannels(List<SourceChannel> selectedChannels) async {
     final db = _db;
     if (db == null) return;
+    _indexer?.cancel();
     db.setMountedSources(selectedChannels);
     _sync?.schedulePush();
     refreshView();
-    unawaited(_indexer?.indexSources(db.getMountedSources()));
+    final active = db.getMountedSources();
+    if (active.isNotEmpty) {
+      unawaited(_indexer?.indexSources(active));
+    } else {
+      unawaited(_indexer?.indexSources(const []));
+    }
+  }
+
+  Future<void> pullLatestRemoteIndexOnResume() async {
+    if (_db == null || _sync == null) return;
+    await _sync!.pullLatestIfEnabled();
+    refreshView();
+  }
+
+  void _enqueueNameConflicts(List<SyncNameConflict> conflicts) {
+    if (conflicts.isEmpty) return;
+    final existingIds =
+        state.pendingNameConflicts.map((c) => c.nodeId).toSet();
+    final merged = [
+      ...state.pendingNameConflicts,
+      for (final c in conflicts)
+        if (!existingIds.contains(c.nodeId)) c,
+    ];
+    state = state.copyWith(pendingNameConflicts: merged);
+  }
+
+  Future<void> resolveNameConflicts(Map<String, String> resolutions) async {
+    final db = _db;
+    if (db == null) {
+      state = state.copyWith(pendingNameConflicts: const []);
+      return;
+    }
+    var changed = false;
+    try {
+      for (final conflict in state.pendingNameConflicts) {
+        final chosen = resolutions[conflict.nodeId]?.trim();
+        if (chosen != null &&
+            chosen.isNotEmpty &&
+            chosen != conflict.resolvedName) {
+          db.renameNode(conflict.nodeId, chosen);
+          changed = true;
+        }
+      }
+      state = state.copyWith(pendingNameConflicts: const []);
+      if (changed) {
+        _sync?.schedulePush();
+        refreshView();
+      }
+    } catch (e) {
+      state = state.copyWith(errorToast: e.toString());
+    }
+  }
+
+  void dismissNameConflicts() {
+    state = state.copyWith(pendingNameConflicts: const []);
+  }
+
+  List<String> getSiblingNames(
+    String? parentId, {
+    Set<String> excludeNodeIds = const {},
+  }) {
+    return _db?.getSiblingNames(
+          parentId: parentId,
+          excludeNodeIds: excludeNodeIds,
+        ) ??
+        const [];
+  }
+
+  String suggestNonConflictingName({
+    required String? parentId,
+    required String desiredName,
+    required bool isFolder,
+    Set<String> extraTakenLowerNames = const {},
+    Set<String> excludeNodeIds = const {},
+    bool numbered = true,
+  }) {
+    final db = _db;
+    if (db == null) return desiredName;
+    return db.suggestNonConflictingName(
+      parentId: parentId,
+      desiredName: desiredName,
+      isFolder: isFolder,
+      extraTakenLowerNames: extraTakenLowerNames,
+      excludeNodeIds: excludeNodeIds,
+      numbered: numbered,
+    );
   }
 
   Future<void> enableOrDisableCloudSync(bool enable) async {
@@ -878,11 +995,19 @@ class WorkspaceController extends Notifier<WorkspaceState> {
     }
   }
 
-  void moveNodes(List<String> nodeIds, String? destinationFolderId) {
+  void moveNodes(
+    List<String> nodeIds,
+    String? destinationFolderId, {
+    Map<String, String>? renamedNames,
+  }) {
     final db = _db;
     if (db == null) return;
     try {
-      db.moveNodes(nodeIds, destinationFolderId);
+      db.moveNodes(
+        nodeIds,
+        destinationFolderId,
+        renamedNames: renamedNames,
+      );
       _sync?.schedulePush();
       state = state.copyWith(selectedIds: const {}, isSelectionMode: false);
       refreshView();
@@ -1181,11 +1306,13 @@ class WorkspaceController extends Notifier<WorkspaceState> {
           sourceChatId: targetChatId,
           messageId: uploaded.messageId,
           telegramFileId: uploaded.telegramFileId,
+          telegramUniqueId: uploaded.telegramUniqueId,
           name: name,
           mimeType: uploaded.mimeType,
           sizeBytes: size,
           sha256: sha,
           createdAt: uploaded.createdAtMs,
+          relinkUnmounted: destinationFolderId == null,
         );
         _sync?.schedulePush();
         _upsertTransfer(task.copyWith(

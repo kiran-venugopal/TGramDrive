@@ -28,11 +28,13 @@ class ChannelIndexer {
     required this.db,
     required this.gateway,
     this.onIndexedBatch,
+    this.onRelinked,
   });
 
   final LocalDatabase db;
   final TelegramGateway gateway;
   final void Function()? onIndexedBatch;
+  final void Function()? onRelinked;
 
   final _progressController = StreamController<IndexerProgress>.broadcast();
   IndexerProgress _progress = const IndexerProgress();
@@ -61,6 +63,13 @@ class ChannelIndexer {
   ];
 
   Future<void> indexSources(List<SourceChannel> sources) async {
+    if (sources.isEmpty) {
+      cancel();
+      if (!_running) {
+        _emit(const IndexerProgress(isRunning: false, indexedCount: 0));
+      }
+      return;
+    }
     if (_running) {
       _queuedSources = List<SourceChannel>.from(sources);
       _cancelled = true;
@@ -149,28 +158,38 @@ class ChannelIndexer {
         break;
       }
 
+      if (_cancelled) break;
+      final activeSource = db.getSource(source.chatId);
+      if (activeSource == null || !activeSource.isActive) break;
       if (page.rawCount == 0) break;
 
       var insertedInPage = 0;
+      final revBefore = db.revision;
       for (final file in page.files) {
+        if (_cancelled) break;
         if (!seenIds.add(file.messageId)) continue;
         db.upsertTelegramFile(
           parentId: null, // Root / Sources/<Channel>
           sourceChatId: source.chatId,
           messageId: file.messageId,
           telegramFileId: file.telegramFileId,
+          telegramUniqueId: file.telegramUniqueId,
           name: file.name,
           mimeType: file.mimeType,
           sizeBytes: file.sizeBytes,
           note: file.caption?.isNotEmpty == true ? file.caption : null,
           createdAt: file.createdAtMs,
           bumpSyncRevision: false,
+          relinkUnmounted: true,
         );
         db.updateLastIndexedMessageId(source.chatId, file.messageId);
         runningTotal++;
         insertedInPage++;
       }
 
+      if (db.revision > revBefore) {
+        onRelinked?.call();
+      }
       if (insertedInPage > 0) {
         onIndexedBatch?.call();
         _emit(IndexerProgress(

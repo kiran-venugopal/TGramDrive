@@ -8,6 +8,7 @@ import '../../core/utils/formatters.dart';
 import '../../data/models/sync_status.dart';
 import '../screens/channel_selection_screen.dart';
 import '../screens/settings_screen.dart';
+import 'user_profile_avatar.dart';
 
 Future<void> showAccountMenuSheet(BuildContext context, WidgetRef ref) {
   return showModalBottomSheet<void>(
@@ -38,13 +39,15 @@ class _AccountMenuSheet extends ConsumerWidget {
       _ => 'Ready',
     };
 
-    return Container(
-      decoration: BoxDecoration(
-        color: p.surfaceContainerLow,
+    return Material(
+      color: p.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(color: p.outlineVariant.withValues(alpha: 0.5)),
+        side: BorderSide(color: p.outlineVariant.withValues(alpha: 0.5)),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
       child: SafeArea(
         top: false,
         child: Column(
@@ -68,17 +71,16 @@ class _AccountMenuSheet extends ConsumerWidget {
               ),
               child: Row(
                 children: [
-                  CircleAvatar(
-                    radius: 22,
+                  UserProfileAvatar(
+                    photoBytes: auth.profilePhotoBytes,
+                    initials: user?.initials ?? 'TG',
+                    size: 44,
                     backgroundColor: p.primaryContainer.withValues(alpha: 0.25),
-                    foregroundColor: p.primary,
-                    child: Text(
-                      user?.initials ?? 'TG',
-                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                            color: p.primary,
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
+                    textColor: p.primary,
+                    textStyle: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          color: p.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -201,6 +203,7 @@ class _AccountMenuSheet extends ConsumerWidget {
               ),
             ),
           ],
+          ),
         ),
       ),
     );

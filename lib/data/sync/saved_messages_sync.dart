@@ -14,6 +14,7 @@ class SavedMessagesSync {
     this.debounceDuration = const Duration(seconds: 3),
     this.maxWaitDuration = const Duration(seconds: 15),
     this.onRemoteMerged,
+    this.onNameConflicts,
   });
 
   final LocalDatabase db;
@@ -21,6 +22,7 @@ class SavedMessagesSync {
   final Duration debounceDuration;
   final Duration maxWaitDuration;
   final void Function()? onRemoteMerged;
+  final void Function(List<SyncNameConflict> conflicts)? onNameConflicts;
 
   final _statusController = StreamController<SyncStatus>.broadcast();
   SyncStatus _status = const SyncStatus();
@@ -58,7 +60,7 @@ class SavedMessagesSync {
         try {
           final remote = await gateway.findSavedMessagesIndex();
           if (remote != null) {
-            db.mergeCompressedSnapshot(remote.bytes);
+            final conflicts = db.mergeCompressedSnapshot(remote.bytes);
             db.setMeta('cloud_sync_enabled', 'true');
             db.setMeta('saved_msg_index_id', remote.messageId.toString());
             db.setMeta('onboarding_completed', 'true');
@@ -68,6 +70,9 @@ class SavedMessagesSync {
               'Fresh device probe merged remote index (msgId=${remote.messageId}, ${remote.bytes.length} bytes, rev=${db.revision}, pending=$pending)',
             );
             onRemoteMerged?.call();
+            if (conflicts.isNotEmpty) {
+              onNameConflicts?.call(conflicts);
+            }
             _emit(SyncStatus(
               mode: SyncMode.cloudSynced,
               enabled: true,
@@ -126,7 +131,7 @@ class SavedMessagesSync {
         return;
       }
       if (remote != null) {
-        db.mergeCompressedSnapshot(remote.bytes);
+        final conflicts = db.mergeCompressedSnapshot(remote.bytes);
         db.setMeta('saved_msg_index_id', remote.messageId.toString());
         final pending = db.pendingRevisionCount;
         AppLogger.instance.info(
@@ -134,6 +139,9 @@ class SavedMessagesSync {
           'Startup sync merged remote index (msgId=${remote.messageId}, ${remote.bytes.length} bytes, rev=${db.revision}, pending=$pending)',
         );
         onRemoteMerged?.call();
+        if (conflicts.isNotEmpty) {
+          onNameConflicts?.call(conflicts);
+        }
         _emit(SyncStatus(
           mode: SyncMode.cloudSynced,
           enabled: true,
@@ -182,6 +190,13 @@ class SavedMessagesSync {
         statusMessage: 'Sync check paused: $e',
       ));
     }
+  }
+
+  /// Pulls and merges the latest remote Saved Messages index when cloud sync
+  /// is enabled (e.g. when the app is reopened or resumed from background).
+  Future<void> pullLatestIfEnabled() async {
+    if (!db.isCloudSyncEnabled || _pushing) return;
+    await initializeAndVerify();
   }
 
   /// Explicit permission grant ("Allow & Enable Cloud Sync", FR-2.2).
@@ -324,9 +339,12 @@ class SavedMessagesSync {
 
       if (remote != null) {
         effectiveMsgId = remote.messageId;
-        db.mergeCompressedSnapshot(remote.bytes);
+        final conflicts = db.mergeCompressedSnapshot(remote.bytes);
         db.setMeta('saved_msg_index_id', remote.messageId.toString());
         onRemoteMerged?.call();
+        if (conflicts.isNotEmpty) {
+          onNameConflicts?.call(conflicts);
+        }
         if (db.pendingRevisionCount == 0) {
           AppLogger.instance.info(
             'Sync',

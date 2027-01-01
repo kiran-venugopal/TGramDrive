@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 enum AuthStep {
   initializing,
   waitPhoneNumber,
@@ -50,6 +52,7 @@ class AuthState {
   const AuthState({
     this.step = AuthStep.initializing,
     this.user,
+    this.profilePhotoBytes,
     this.qrLink,
     this.codeHint,
     this.passwordHint,
@@ -60,6 +63,7 @@ class AuthState {
 
   final AuthStep step;
   final TelegramUser? user;
+  final Uint8List? profilePhotoBytes;
   final String? qrLink;
   final String? codeHint;
   final String? passwordHint;
@@ -70,6 +74,8 @@ class AuthState {
   AuthState copyWith({
     AuthStep? step,
     TelegramUser? user,
+    Uint8List? profilePhotoBytes,
+    bool clearProfilePhoto = false,
     String? qrLink,
     String? codeHint,
     String? passwordHint,
@@ -81,6 +87,9 @@ class AuthState {
     return AuthState(
       step: step ?? this.step,
       user: user ?? this.user,
+      profilePhotoBytes: clearProfilePhoto
+          ? null
+          : (profilePhotoBytes ?? this.profilePhotoBytes),
       qrLink: qrLink ?? this.qrLink,
       codeHint: codeHint ?? this.codeHint,
       passwordHint: passwordHint ?? this.passwordHint,

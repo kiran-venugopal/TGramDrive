@@ -12,6 +12,7 @@ import '../../core/utils/app_logger.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/log_exporter.dart';
 import '../../data/models/sync_status.dart';
+import '../widgets/user_profile_avatar.dart';
 import 'channel_selection_screen.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -151,11 +152,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           child: Row(
             children: [
-              CircleAvatar(
-                radius: 24,
+              UserProfileAvatar(
+                photoBytes: auth.profilePhotoBytes,
+                initials: user?.initials ?? 'TG',
+                size: 48,
                 backgroundColor: TGramColors.brandSky,
-                foregroundColor: Colors.white,
-                child: Text(user?.initials ?? 'TG'),
+                textColor: Colors.white,
+                textStyle: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w700,
+                    ),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -262,12 +268,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         const SizedBox(height: 16),
 
         // Source Channels + Sync Preferences
-        Container(
-          decoration: BoxDecoration(
-            color: p.surfaceContainer,
+        Material(
+          color: p.surfaceContainer,
+          shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: p.outlineVariant),
+            side: BorderSide(color: p.outlineVariant),
           ),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
               ListTile(

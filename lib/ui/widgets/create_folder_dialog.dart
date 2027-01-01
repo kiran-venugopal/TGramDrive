@@ -11,6 +11,9 @@ class CreateFolderDialog extends StatefulWidget {
     this.initialName = '',
     this.title = 'Create New Folder',
     this.confirmLabel = 'Create Folder',
+    this.fieldLabel = 'Folder name',
+    this.hintText = 'Enter folder name...',
+    this.existingSiblingNames = const {},
   });
 
   final String locationLabel;
@@ -18,6 +21,9 @@ class CreateFolderDialog extends StatefulWidget {
   final String initialName;
   final String title;
   final String confirmLabel;
+  final String fieldLabel;
+  final String hintText;
+  final Set<String> existingSiblingNames;
 
   @override
   State<CreateFolderDialog> createState() => _CreateFolderDialogState();
@@ -43,6 +49,14 @@ class _CreateFolderDialogState extends State<CreateFolderDialog> {
     final name = _ctrl.text.trim();
     if (!Formatters.isValidNodeName(name)) {
       setState(() => _error = 'Enter a valid name without "/" or null bytes.');
+      return;
+    }
+    final conflict = widget.existingSiblingNames
+        .any((s) => s.trim().toLowerCase() == name.toLowerCase());
+    if (conflict) {
+      setState(
+        () => _error = 'An item named "$name" already exists in this folder.',
+      );
       return;
     }
     Navigator.of(context).pop(name);
@@ -94,15 +108,18 @@ class _CreateFolderDialogState extends State<CreateFolderDialog> {
                 ],
               ),
               const SizedBox(height: 18),
-              Text('Folder name',
+              Text(widget.fieldLabel,
                   style: Theme.of(context).textTheme.labelMedium),
               const SizedBox(height: 6),
               TextField(
                 controller: _ctrl,
                 autofocus: true,
+                onChanged: (_) {
+                  if (_error != null) setState(() => _error = null);
+                },
                 onSubmitted: (_) => _submit(),
                 decoration: InputDecoration(
-                  hintText: 'Enter folder name...',
+                  hintText: widget.hintText,
                   errorText: _error,
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 12),

@@ -57,7 +57,7 @@ class _ChannelSelectionScreenState
       final mountedIds = mountedSources.map((m) => m.chatId).toSet();
 
       _selectedIds.clear();
-      if (mountedIds.isNotEmpty) {
+      if (widget.isSettingsEdit || mountedIds.isNotEmpty) {
         _selectedIds.addAll(mountedIds);
       } else {
         for (final ch in fetched) {
@@ -419,9 +419,7 @@ class _ChannelSelectionScreenState
                       const SizedBox(height: 16),
                       if (widget.isSettingsEdit)
                         FilledButton.icon(
-                          onPressed: _saving || _selectedIds.isEmpty
-                              ? null
-                              : _saveSettingsEdit,
+                          onPressed: _saving ? null : _saveSettingsEdit,
                           style: FilledButton.styleFrom(
                             backgroundColor: TGramColors.brandSky,
                             foregroundColor: Colors.white,
@@ -432,7 +430,9 @@ class _ChannelSelectionScreenState
                           label: Text(
                             _saving
                                 ? 'Saving...'
-                                : 'Mount ${_selectedIds.length} sources',
+                                : _selectedIds.isEmpty
+                                    ? 'Unmount all sources'
+                                    : 'Mount ${_selectedIds.length} sources',
                           ),
                         )
                       else
@@ -517,7 +517,8 @@ class _ChannelSelectionScreenState
                   ),
                   const SizedBox(width: 12),
                   FilledButton.icon(
-                    onPressed: _saving || _selectedIds.isEmpty
+                    onPressed: _saving ||
+                            (!widget.isSettingsEdit && _selectedIds.isEmpty)
                         ? null
                         : (widget.isSettingsEdit
                             ? _saveSettingsEdit

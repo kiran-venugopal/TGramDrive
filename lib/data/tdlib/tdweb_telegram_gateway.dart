@@ -634,41 +634,25 @@ class TdwebTelegramGateway implements TelegramGateway {
     final chatId = await _savedMessagesChatId();
     Map<String, dynamic>? targetMsg;
 
-    if (knownMessageId != null) {
-      try {
-        final msg = await _send({
-          '@type': 'getMessage',
-          'chat_id': chatId,
-          'message_id': knownMessageId,
-        });
-        if (_isSavedIndexDoc(msg)) {
-          targetMsg = msg;
+    // 1. Scan recent Saved Messages history from server first so edits or newer
+    //    index messages uploaded from other devices take precedence.
+    try {
+      final history = await _send({
+        '@type': 'getChatHistory',
+        'chat_id': chatId,
+        'from_message_id': 0,
+        'offset': 0,
+        'limit': 50,
+        'only_local': false,
+      });
+      for (final raw in (history['messages'] as List<dynamic>? ?? const [])) {
+        final m = raw as Map<String, dynamic>;
+        if (_isSavedIndexDoc(m)) {
+          targetMsg = m;
+          break;
         }
-      } catch (_) {
-        targetMsg = null;
       }
-    }
-
-    // 1. Scan recent Saved Messages history directly (instant even for just-uploaded files).
-    if (targetMsg == null) {
-      try {
-        final history = await _send({
-          '@type': 'getChatHistory',
-          'chat_id': chatId,
-          'from_message_id': 0,
-          'offset': 0,
-          'limit': 50,
-          'only_local': false,
-        });
-        for (final raw in (history['messages'] as List<dynamic>? ?? const [])) {
-          final m = raw as Map<String, dynamic>;
-          if (_isSavedIndexDoc(m)) {
-            targetMsg = m;
-            break;
-          }
-        }
-      } catch (_) {}
-    }
+    } catch (_) {}
 
     // 2. Fallback to Telegram server document search (partial query & empty document filter).
     if (targetMsg == null) {
@@ -692,6 +676,22 @@ class TdwebTelegramGateway implements TelegramGateway {
           }
           if (targetMsg != null) break;
         } catch (_) {}
+      }
+    }
+
+    // 3. Fallback to knownMessageId if neither history nor search surfaced it.
+    if (targetMsg == null && knownMessageId != null) {
+      try {
+        final msg = await _send({
+          '@type': 'getMessage',
+          'chat_id': chatId,
+          'message_id': knownMessageId,
+        });
+        if (_isSavedIndexDoc(msg)) {
+          targetMsg = msg;
+        }
+      } catch (_) {
+        targetMsg = null;
       }
     }
 
@@ -789,6 +789,8 @@ class TdwebTelegramGateway implements TelegramGateway {
       _sessionFileIds[(chatId, sentMsgId)] = uploadedFileId;
     }
     final dateSec = (sent['date'] as num?)?.toInt() ?? 0;
+    final remoteObj = fileObj?['remote'] as Map<String, dynamic>?;
+    final uniqueId = (remoteObj?['unique_id'] as String?)?.trim();
     return TelegramDiscoveredFile(
       chatId: chatId,
       messageId: sentMsgId,
@@ -798,6 +800,8 @@ class TdwebTelegramGateway implements TelegramGateway {
       createdAtMs:
           dateSec > 0 ? dateSec * 1000 : DateTime.now().millisecondsSinceEpoch,
       telegramFileId: fileObj?['id']?.toString(),
+      telegramUniqueId:
+          (uniqueId != null && uniqueId.isNotEmpty) ? uniqueId : null,
       caption: caption,
     );
   }
@@ -1126,5 +1130,31 @@ class TdwebTelegramGateway implements TelegramGateway {
     } catch (_) {
       return null;
     }
+  }
+
+  @override
+  Future<Uint8List?> downloadMyProfilePhoto() async {
+    try {
+      final me = await _send({'@type': 'getMe'});
+      final photo = me['profile_photo'] as Map<String, dynamic>?;
+      if (photo == null) return null;
+
+      final smallFileId = (photo['small']?['id'] as num?)?.toInt();
+      if (smallFileId != null && smallFileId > 0 && _clientId != null) {
+        try {
+          final jsBytes = await _webBridge
+              .downloadFileBytes(_clientId!, smallFileId)
+              .toDart;
+          final bytes = jsBytes.toDart;
+          if (bytes.isNotEmpty) return bytes;
+        } catch (_) {}
+      }
+
+      final miniB64 = photo['minithumbnail']?['data'] as String?;
+      if (miniB64 != null && miniB64.isNotEmpty) {
+        return base64Decode(miniB64);
+      }
+    } catch (_) {}
+    return null;
   }
 }

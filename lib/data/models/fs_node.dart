@@ -7,12 +7,14 @@ class BackingMessage {
     required this.chatId,
     required this.messageId,
     this.telegramFileId,
+    this.telegramUniqueId,
   });
 
   final String nodeId;
   final int chatId;
   final int messageId;
   final String? telegramFileId;
+  final String? telegramUniqueId;
 }
 
 class FsNode {

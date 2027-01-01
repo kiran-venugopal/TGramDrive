@@ -24,6 +24,7 @@ class TelegramDiscoveredFile {
     required this.sizeBytes,
     required this.createdAtMs,
     this.telegramFileId,
+    this.telegramUniqueId,
     this.caption,
   });
 
@@ -34,6 +35,7 @@ class TelegramDiscoveredFile {
   final int sizeBytes;
   final int createdAtMs;
   final String? telegramFileId;
+  final String? telegramUniqueId;
   final String? caption;
 }
 
@@ -546,12 +548,22 @@ abstract class TelegramGateway {
     required int chatId,
     required int messageId,
   });
+
+  /// Downloads the logged-in Telegram user's small profile photo (or minithumbnail fallback).
+  Future<Uint8List?> downloadMyProfilePhoto();
 }
 
 int tdlibFileSizeOf(Map<String, dynamic> file) {
   final size = (file['size'] as num?)?.toInt() ?? 0;
   if (size > 0) return size;
   return (file['expected_size'] as num?)?.toInt() ?? 0;
+}
+
+String? _tdlibRemoteUniqueId(Map<String, dynamic> file) {
+  final remote = file['remote'] as Map<String, dynamic>?;
+  final uid = remote?['unique_id'] as String?;
+  if (uid == null || uid.trim().isEmpty) return null;
+  return uid.trim();
 }
 
 /// Extracts a [TelegramDiscoveredFile] from a TDLib `message` map.
@@ -584,6 +596,7 @@ TelegramDiscoveredFile? extractFileFromTdlibMessage(
       sizeBytes: tdlibFileSizeOf(file),
       createdAtMs: dateSec * 1000,
       telegramFileId: '${file['id']}',
+      telegramUniqueId: _tdlibRemoteUniqueId(file),
       caption: caption,
     );
   }
@@ -602,6 +615,7 @@ TelegramDiscoveredFile? extractFileFromTdlibMessage(
       sizeBytes: tdlibFileSizeOf(file),
       createdAtMs: dateSec * 1000,
       telegramFileId: '${file['id']}',
+      telegramUniqueId: _tdlibRemoteUniqueId(file),
       caption: caption,
     );
   }
@@ -620,6 +634,7 @@ TelegramDiscoveredFile? extractFileFromTdlibMessage(
       sizeBytes: tdlibFileSizeOf(file),
       createdAtMs: dateSec * 1000,
       telegramFileId: '${file['id']}',
+      telegramUniqueId: _tdlibRemoteUniqueId(file),
       caption: caption,
     );
   }
@@ -638,6 +653,7 @@ TelegramDiscoveredFile? extractFileFromTdlibMessage(
       sizeBytes: tdlibFileSizeOf(file),
       createdAtMs: dateSec * 1000,
       telegramFileId: '${file['id']}',
+      telegramUniqueId: _tdlibRemoteUniqueId(file),
       caption: caption,
     );
   }
@@ -667,6 +683,7 @@ TelegramDiscoveredFile? extractFileFromTdlibMessage(
       sizeBytes: tdlibFileSizeOf(file),
       createdAtMs: dateSec * 1000,
       telegramFileId: '${file['id']}',
+      telegramUniqueId: _tdlibRemoteUniqueId(file),
       caption: caption,
     );
   }

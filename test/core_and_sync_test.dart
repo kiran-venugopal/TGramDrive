@@ -1340,6 +1340,211 @@ void main() {
         equals(['RecentUpload.pdf', 'OldUpload.pdf']),
       );
     });
+
+    test('unmounting a source hides its files, keeps folders at 0 files, stays unmounted across sync, and relinks from another source without duplicates', () async {
+      const sourceA = SourceChannel(
+        chatId: 777001,
+        accessHash: 0,
+        title: 'Saved Messages',
+        sourceType: SourceType.savedMessages,
+        canPost: true,
+        canDelete: true,
+      );
+      const sourceB = SourceChannel(
+        chatId: -1001829301,
+        accessHash: 1829301,
+        title: 'Design Assets Vault',
+        sourceType: SourceType.channel,
+        canPost: true,
+        canDelete: true,
+      );
+
+      db.setMountedSources(const [sourceA, sourceB]);
+      final movies = db.createFolder(name: 'Movies');
+      final tag = db.createTag('4K', '#4D8EFF');
+
+      final fileA = db.upsertTelegramFile(
+        sourceChatId: sourceA.chatId,
+        messageId: 101,
+        telegramFileId: 'fid_a',
+        telegramUniqueId: 'unique_inception',
+        name: 'Inception.mp4',
+        mimeType: 'video/mp4',
+        sizeBytes: 5000000,
+      );
+      db.moveNodes([fileA.id], movies.id);
+      db.toggleNodeTag(fileA.id, tag.id, true);
+      db.updateNote(fileA.id, 'Director cut');
+
+      final sync = SavedMessagesSync(db: db, gateway: gateway);
+      addTearDown(sync.dispose);
+      await sync.allowAndEnableCloudSync();
+
+      // Unmount Source A (keep only Source B)
+      db.setMountedSources(const [sourceB]);
+      await sync.pushNow();
+
+      // Verify Source A stays unmounted even after pull-before-push & fresh sync
+      expect(db.getMountedSources().map((s) => s.chatId), equals([sourceB.chatId]));
+      final moviesAfterUnmount = db
+          .listNodes(section: VirtualNavSection.myFolders)
+          .firstWhere((n) => n.id == movies.id);
+      expect(moviesAfterUnmount.childCount, 0);
+      expect(moviesAfterUnmount.sizeBytes, 0);
+      expect(db.listNodes(section: VirtualNavSection.allFiles), isEmpty);
+      expect(db.getLibraryStats().totalFiles, 0);
+
+      // Fresh device pulling snapshot sees Source A unmounted and Movies with 0 files
+      final freshDb = LocalDatabase.openInMemory();
+      addTearDown(freshDb.close);
+      final freshSync = SavedMessagesSync(db: freshDb, gateway: gateway);
+      addTearDown(freshSync.dispose);
+      await freshSync.initializeAndVerify(savedMessagesChatId: 777001);
+      expect(
+        freshDb.getMountedSources().map((s) => s.chatId),
+        equals([sourceB.chatId]),
+      );
+      expect(freshDb.listNodes(section: VirtualNavSection.allFiles), isEmpty);
+
+      // Now Source B indexes the exact same file (same telegramUniqueId)
+      final gwB = _RelinkSourceGateway();
+      addTearDown(gwB.dispose);
+      final indexer = ChannelIndexer(db: db, gateway: gwB);
+      addTearDown(indexer.dispose);
+      await indexer.indexSources(const [sourceB]);
+
+      // Background reference in "Movies" is relinked to Source B with 0 duplicates!
+      final inMovies = db.listNodes(
+        section: VirtualNavSection.myFolders,
+        currentFolderId: movies.id,
+      );
+      expect(inMovies.length, 1);
+      expect(inMovies.first.id, fileA.id);
+      expect(inMovies.first.sourceChatId, sourceB.chatId);
+      expect(inMovies.first.backingMessage?.messageId, 888);
+      expect(inMovies.first.note, 'Director cut');
+      expect(inMovies.first.tags.map((t) => t.name), contains('4K'));
+      expect(db.listNodes(section: VirtualNavSection.allFiles).length, 1);
+
+      // Re-indexing Source B stays idempotent (no duplicates)
+      await indexer.indexSources(const [sourceB]);
+      expect(db.listNodes(section: VirtualNavSection.allFiles).length, 1);
+    });
+
+    test('ChannelIndexer stops inserting files immediately when cancelled mid-page', () async {
+      const sourceA = SourceChannel(
+        chatId: -100777888,
+        accessHash: 1,
+        title: 'Slow Channel',
+        sourceType: SourceType.channel,
+        canPost: false,
+        canDelete: false,
+      );
+      db.setMountedSources(const [sourceA]);
+
+      final slowGw = _SlowCancellableGateway();
+      addTearDown(slowGw.dispose);
+      final indexer = ChannelIndexer(db: db, gateway: slowGw);
+      addTearDown(indexer.dispose);
+
+      final scanFuture = indexer.indexSources(const [sourceA]);
+      await slowGw.pageRequested.future;
+
+      // Unmount Source A and cancel indexer while fetchChannelHistoryPage is in flight
+      db.setMountedSources(const []);
+      indexer.cancel();
+      slowGw.releasePage.complete();
+      await scanFuture;
+
+      expect(db.listNodes(section: VirtualNavSection.allFiles), isEmpty);
+    });
+
+    test('mergeCompressedSnapshot detects multiple folder and file name conflicts', () {
+      db.createFolder(name: 'SharedDocs');
+      db.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 10,
+        name: 'Budget.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 1000,
+      );
+
+      final dbB = LocalDatabase.openInMemory();
+      addTearDown(dbB.close);
+      dbB.setMountedSources(db.getMountedSources());
+      dbB.createFolder(name: 'SharedDocs');
+      dbB.upsertTelegramFile(
+        sourceChatId: 777001,
+        messageId: 20,
+        name: 'Budget.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: 2000,
+      );
+
+      final conflicts = db.mergeCompressedSnapshot(dbB.exportCompressedSnapshot());
+      expect(conflicts.length, 2);
+      expect(
+        conflicts.map((c) => c.originalName).toList(),
+        unorderedEquals(['SharedDocs', 'Budget.pdf']),
+      );
+      expect(
+        conflicts.firstWhere((c) => c.isFolder).resolvedName,
+        'SharedDocs (Conflict Copy)',
+      );
+      expect(
+        conflicts.firstWhere((c) => !c.isFolder).resolvedName,
+        'Budget (Conflict Copy).pdf',
+      );
+    });
+
+    test('extractFileFromTdlibMessage extracts remote.unique_id', () {
+      final msg = <String, dynamic>{
+        'id': 555,
+        'date': 1700000000,
+        'content': {
+          '@type': 'messageDocument',
+          'document': {
+            'file_name': 'Spec.pdf',
+            'mime_type': 'application/pdf',
+            'document': {
+              'id': 99,
+              'size': 4096,
+              'remote': {'id': 'BQAC_1', 'unique_id': 'AgAD_UNIQUE_99'},
+            },
+          },
+        },
+      };
+      final parsed = extractFileFromTdlibMessage(777001, msg);
+      expect(parsed, isNotNull);
+      expect(parsed!.telegramUniqueId, 'AgAD_UNIQUE_99');
+    });
+
+    test('LocalDatabase.openForUser migrates legacy v1 schema without updated_at or telegram_unique_id', () async {
+      final legacyDir = await Directory.systemTemp.createTemp('tgramdrive_legacy_db_');
+      addTearDown(() async {
+        if (await legacyDir.exists()) {
+          await legacyDir.delete(recursive: true);
+        }
+      });
+
+      // Seed a legacy DB file using the pre-migration schema (no updated_at / telegram_unique_id)
+      final seedDb = await LocalDatabase.openForUser(
+        baseDirPath: legacyDir.path,
+        userId: 555001,
+      );
+      seedDb.db.execute('DROP INDEX IF EXISTS idx_backing_messages_unique;');
+      seedDb.db.execute('ALTER TABLE mounted_sources DROP COLUMN updated_at;');
+      seedDb.db.execute('ALTER TABLE backing_messages DROP COLUMN telegram_unique_id;');
+      seedDb.close();
+
+      // Re-opening must cleanly add updated_at, telegram_unique_id, and index without throwing
+      final migratedDb = await LocalDatabase.openForUser(
+        baseDirPath: legacyDir.path,
+        userId: 555001,
+      );
+      addTearDown(migratedDb.close);
+      expect(migratedDb.getMountedSources(onlyActive: false), isEmpty);
+    });
   });
 }
 
@@ -1527,6 +1732,68 @@ class _CountingUpsertGateway extends DemoTelegramGateway {
     return _delegate.upsertSavedMessagesIndex(
       gzipBytes: gzipBytes,
       existingMessageId: existingMessageId,
+    );
+  }
+}
+
+class _RelinkSourceGateway extends DemoTelegramGateway {
+  @override
+  Future<ChannelHistoryPage> fetchChannelHistoryPage({
+    required int chatId,
+    int fromMessageId = 0,
+    int limit = 100,
+    String? searchFilterType,
+  }) async {
+    if (chatId == -1001829301 && searchFilterType == null && fromMessageId == 0) {
+      return const ChannelHistoryPage(
+        files: [
+          TelegramDiscoveredFile(
+            chatId: -1001829301,
+            messageId: 888,
+            name: 'Inception_Forwarded.mp4',
+            mimeType: 'video/mp4',
+            sizeBytes: 5000000,
+            createdAtMs: 1700000000000,
+            telegramFileId: 'fid_b',
+            telegramUniqueId: 'unique_inception',
+          ),
+        ],
+        rawCount: 1,
+        oldestRawMessageId: 888,
+      );
+    }
+    return const ChannelHistoryPage(files: [], rawCount: 0);
+  }
+}
+
+class _SlowCancellableGateway extends DemoTelegramGateway {
+  final Completer<void> pageRequested = Completer<void>();
+  final Completer<void> releasePage = Completer<void>();
+
+  @override
+  Future<ChannelHistoryPage> fetchChannelHistoryPage({
+    required int chatId,
+    int fromMessageId = 0,
+    int limit = 100,
+    String? searchFilterType,
+  }) async {
+    if (!pageRequested.isCompleted) {
+      pageRequested.complete();
+    }
+    await releasePage.future;
+    return const ChannelHistoryPage(
+      files: [
+        TelegramDiscoveredFile(
+          chatId: -100777888,
+          messageId: 700,
+          name: 'ShouldNotInsert.pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: 1024,
+          createdAtMs: 1700000000000,
+        ),
+      ],
+      rawCount: 1,
+      oldestRawMessageId: 700,
     );
   }
 }

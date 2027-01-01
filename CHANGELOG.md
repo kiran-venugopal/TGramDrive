@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.5] - 2027-01-01
+
+### Added
+- Interactive multi-item name conflict resolution dialog (`NameConflictDialog`) across cloud sync merges, uploads, and batch moves, plus inline duplicate validation in folder creation and rename dialogs.
+- Logged-in Telegram user profile picture loading and display (`UserProfileAvatar`) across the top bar, account menu sheet, and Settings screen with initials fallback.
+- Background file reference preservation and automatic cross-source relinking (`telegram_unique_id`, `sha256`, or `(name, size)`) when unmounting a source and re-discovering the same file from another source.
+
+### Fixed
+- Fixed unmounting mounted Telegram chats/channels so inactive source state (`is_active = 0` + `updated_at`) persists across Saved Messages sync and `ChannelIndexer` cancels in-flight scans immediately.
+- Ensured cloud-synced Saved Messages index lookup prioritizes the latest server history/search state on app startup and resume (`AppLifecycleListener`).
+- Fixed scrolled mobile top bar so menu and profile buttons float over scrolling content without a black background bar and taps pass cleanly through the transparent area between buttons.
+- Fixed SQLite schema migration order for `idx_backing_messages_unique` on existing databases and `ListTile` `Material` ancestor ink-splash assertions.
+
 ## [1.0.4] - 2026-12-23
 
 ### Added

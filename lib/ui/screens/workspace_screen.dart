@@ -27,11 +27,13 @@ import '../widgets/file_actions_sheet.dart';
 import '../widgets/file_icon_tile.dart';
 import '../widgets/floating_nav_dock.dart';
 import '../widgets/move_destination_dialog.dart';
+import '../widgets/name_conflict_dialog.dart';
 import '../widgets/status_banner.dart';
 import '../widgets/tag_manager_sheet.dart';
 import '../widgets/tgram_brand_header.dart';
 import '../widgets/upload_destination_dialog.dart';
 import '../widgets/upload_drop_panel.dart';
+import '../widgets/user_profile_avatar.dart';
 import 'channel_selection_screen.dart';
 import 'preview_screen.dart';
 import 'settings_screen.dart';
@@ -71,9 +73,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
   bool _isDraggingOver = false;
   bool _isPromptingUpload = false;
+  bool _isPromptingConflicts = false;
   bool _isPickingFiles = false;
   bool _speedDialOpen = false;
   bool _isMobileScrolled = false;
+  static const double _mobileTopBarHeight = 60.0;
   _FilesFilterChip _filesChip = _FilesFilterChip.all;
   _SearchScopeChip _searchScope = _SearchScopeChip.all;
 
@@ -481,12 +485,17 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
 
     if (result != null && mounted) {
       final ctrl = ref.read(workspaceProvider.notifier);
+      final resolvedItems = await _resolveUploadNameConflicts(
+        items: items,
+        targetFolderId: result.targetFolderId,
+      );
+      if (resolvedItems == null || !mounted) return;
       if (fromExternalShare) {
         ctrl.openFolder(result.targetFolderId);
       }
 
       await ctrl.uploadItems(
-        items: items,
+        items: resolvedItems,
         targetChatId: result.targetChatId,
         targetFolderId: result.targetFolderId,
       );
@@ -499,24 +508,154 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     }
   }
 
+  Future<List<UploadSourceItem>?> _resolveUploadNameConflicts({
+    required List<UploadSourceItem> items,
+    required String? targetFolderId,
+  }) async {
+    final ctrl = ref.read(workspaceProvider.notifier);
+    final existing = ctrl.getSiblingNames(targetFolderId);
+    final existingLower = existing.map((n) => n.trim().toLowerCase()).toSet();
+    final locationLabel = targetFolderId == null
+        ? 'My Folders'
+        : (ctrl.getNodeById(targetFolderId)?.name ?? 'Folder');
+
+    final seenLower = Set<String>.from(existingLower);
+    final reservedSuggestedLower = <String>{};
+    final conflicts = <NameConflictEntry>[];
+
+    for (var i = 0; i < items.length; i++) {
+      final item = items[i];
+      final trimmed = item.fileName.trim();
+      final lower = trimmed.toLowerCase();
+      if (seenLower.contains(lower)) {
+        final suggested = ctrl.suggestNonConflictingName(
+          parentId: targetFolderId,
+          desiredName: trimmed,
+          isFolder: false,
+          extraTakenLowerNames: reservedSuggestedLower,
+          numbered: true,
+        );
+        reservedSuggestedLower.add(suggested.toLowerCase());
+        conflicts.add(NameConflictEntry(
+          id: '$i',
+          originalName: trimmed,
+          suggestedName: suggested,
+          isFolder: false,
+          locationLabel: locationLabel,
+          existingSiblingNames: existing.toSet(),
+          targetGroupKey: targetFolderId ?? '__ROOT__',
+          detail: existingLower.contains(lower)
+              ? 'A file with this name already exists here.'
+              : 'Duplicate filename in selected upload batch.',
+        ));
+      } else {
+        seenLower.add(lower);
+        reservedSuggestedLower.add(lower);
+      }
+    }
+
+    if (conflicts.isEmpty) return items;
+
+    final resolutions = await showDialog<Map<String, String>>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => NameConflictDialog(
+        conflicts: conflicts,
+        subtitle:
+            'One or more uploaded files conflict with existing names. Choose the file names to upload:',
+        confirmLabel: 'Upload with Names',
+      ),
+    );
+    if (resolutions == null) return null;
+
+    return [
+      for (var i = 0; i < items.length; i++)
+        UploadSourceItem(
+          fileName: resolutions['$i'] ?? items[i].fileName,
+          sizeBytes: items[i].sizeBytes,
+          localPath: items[i].localPath,
+          bytes: items[i].bytes,
+        ),
+    ];
+  }
+
+  Future<void> _promptSyncNameConflicts() async {
+    if (_isPromptingConflicts || !mounted) return;
+    final conflicts = ref.read(workspaceProvider).pendingNameConflicts;
+    if (conflicts.isEmpty) return;
+
+    _isPromptingConflicts = true;
+    try {
+      final ctrl = ref.read(workspaceProvider.notifier);
+      final entries = <NameConflictEntry>[];
+      for (final c in conflicts) {
+        final existing = ctrl.getSiblingNames(
+          c.parentId,
+          excludeNodeIds: {c.nodeId},
+        );
+        entries.add(NameConflictEntry(
+          id: c.nodeId,
+          originalName: c.originalName,
+          suggestedName: c.resolvedName,
+          isFolder: c.isFolder,
+          locationLabel: c.locationPath == '/' ? 'My Folders' : c.locationPath,
+          existingSiblingNames: existing.toSet(),
+          targetGroupKey: c.parentId ?? '__ROOT__',
+          detail:
+              'Synced from another device while "${c.originalName}" already existed here.',
+        ));
+      }
+
+      final resolutions = await showDialog<Map<String, String>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => NameConflictDialog(
+          conflicts: entries,
+          subtitle:
+              'Cloud sync found conflicting folder or file names. Choose the final name to keep for each:',
+          confirmLabel: 'Save Names',
+          cancelLabel: 'Keep Suggested',
+        ),
+      );
+      if (!mounted) return;
+      if (resolutions != null) {
+        await ctrl.resolveNameConflicts(resolutions);
+      } else {
+        ctrl.dismissNameConflicts();
+      }
+    } finally {
+      _isPromptingConflicts = false;
+    }
+  }
+
   Future<void> _showCreateFolderDialog() async {
     final state = ref.read(workspaceProvider);
+    final ctrl = ref.read(workspaceProvider.notifier);
+    final parentId = state.section == VirtualNavSection.myFolders
+        ? state.currentFolderId
+        : null;
     final location = state.breadcrumbs.isEmpty
         ? 'My Folders'
         : state.breadcrumbs.last.name;
+    final existingNames = ctrl.getSiblingNames(parentId).toSet();
     final name = await showDialog<String>(
       context: context,
       builder: (_) => CreateFolderDialog(
         locationLabel: location,
         cloudSyncEnabled: state.syncStatus.isCloudSyncEnabled,
+        existingSiblingNames: existingNames,
       ),
     );
     if (name != null && name.isNotEmpty) {
-      ref.read(workspaceProvider.notifier).createFolder(name);
+      ctrl.createFolder(name);
     }
   }
 
   Future<void> _showRenameDialog(FsNode node) async {
+    final ctrl = ref.read(workspaceProvider.notifier);
+    final existingNames = ctrl
+        .getSiblingNames(node.parentId, excludeNodeIds: {node.id})
+        .toSet();
     final name = await showDialog<String>(
       context: context,
       builder: (_) => CreateFolderDialog(
@@ -526,10 +665,14 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         initialName: node.name,
         title: node.isFolder ? 'Rename Folder' : 'Rename File',
         confirmLabel: 'Rename',
+        fieldLabel: node.isFolder ? 'Folder name' : 'File name',
+        hintText:
+            node.isFolder ? 'Enter folder name...' : 'Enter file name...',
+        existingSiblingNames: existingNames,
       ),
     );
     if (name != null && name.isNotEmpty && name != node.name) {
-      await ref.read(workspaceProvider.notifier).renameNode(node, name);
+      await ctrl.renameNode(node, name);
     }
   }
 
@@ -537,7 +680,8 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     List<String> nodeIds, {
     bool copyRef = false,
   }) async {
-    final folders = ref.read(workspaceProvider.notifier).getAllFolders();
+    final ctrl = ref.read(workspaceProvider.notifier);
+    final folders = ctrl.getAllFolders();
     final dest = await showDialog<String>(
       context: context,
       builder: (_) => MoveDestinationDialog(
@@ -547,13 +691,74 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         actionLabel: copyRef ? 'Copy Here' : 'Move Here',
       ),
     );
-    if (dest == null) return;
+    if (dest == null || !mounted) return;
     final folderId = dest == '__ROOT__' ? null : dest;
     if (copyRef) {
-      ref.read(workspaceProvider.notifier).copyReference(nodeIds.first, folderId);
-    } else {
-      ref.read(workspaceProvider.notifier).moveNodes(nodeIds, folderId);
+      ctrl.copyReference(nodeIds.first, folderId);
+      return;
     }
+
+    final existingInDest = ctrl.getSiblingNames(
+      folderId,
+      excludeNodeIds: nodeIds.toSet(),
+    );
+    final existingLower =
+        existingInDest.map((n) => n.trim().toLowerCase()).toSet();
+    final seenLower = Set<String>.from(existingLower);
+    final reservedSuggestedLower = <String>{};
+    final locationLabel = folderId == null
+        ? 'My Folders'
+        : (ctrl.getNodeById(folderId)?.name ?? 'Folder');
+    final conflicts = <NameConflictEntry>[];
+
+    for (final id in nodeIds) {
+      final node = ctrl.getNodeById(id);
+      if (node == null || node.parentId == folderId) continue;
+      final lower = node.name.trim().toLowerCase();
+      if (seenLower.contains(lower)) {
+        final suggested = ctrl.suggestNonConflictingName(
+          parentId: folderId,
+          desiredName: node.name,
+          isFolder: node.isFolder,
+          extraTakenLowerNames: reservedSuggestedLower,
+          excludeNodeIds: nodeIds.toSet(),
+          numbered: true,
+        );
+        reservedSuggestedLower.add(suggested.toLowerCase());
+        conflicts.add(NameConflictEntry(
+          id: node.id,
+          originalName: node.name,
+          suggestedName: suggested,
+          isFolder: node.isFolder,
+          locationLabel: locationLabel,
+          existingSiblingNames: existingInDest.toSet(),
+          targetGroupKey: folderId ?? '__ROOT__',
+          detail: existingLower.contains(lower)
+              ? 'An item with this name already exists in $locationLabel.'
+              : 'Multiple moved items share this name.',
+        ));
+      } else {
+        seenLower.add(lower);
+        reservedSuggestedLower.add(lower);
+      }
+    }
+
+    Map<String, String>? renamedNames;
+    if (conflicts.isNotEmpty) {
+      renamedNames = await showDialog<Map<String, String>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => NameConflictDialog(
+          conflicts: conflicts,
+          subtitle:
+              'Choose names for the conflicting items being moved to $locationLabel:',
+          confirmLabel: 'Move with Names',
+        ),
+      );
+      if (renamedNames == null || !mounted) return;
+    }
+
+    ctrl.moveNodes(nodeIds, folderId, renamedNames: renamedNames);
   }
 
   Future<void> _showTagsAndNoteDialog(FsNode node) async {
@@ -777,6 +982,9 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         section != VirtualNavSection.sources) {
       _filesChip = _FilesFilterChip.all;
     }
+    if (_isMobileScrolled) {
+      setState(() => _isMobileScrolled = false);
+    }
     ctrl.selectSection(section, sourceChatId: sourceChatId);
   }
 
@@ -792,6 +1000,13 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(state.errorToast!)));
         ref.read(workspaceProvider.notifier).dismissToast();
+      });
+    }
+
+    if (state.pendingNameConflicts.isNotEmpty && !_isPromptingConflicts) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _promptSyncNameConflicts();
       });
     }
 
@@ -1072,20 +1287,90 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     WorkspaceState state,
     bool usingDemoGateway,
   ) {
+    final p = context.palette;
+    final scrolled = _isMobileScrolled;
+
     return Stack(
       children: [
-        Column(
-          children: [
-            _buildMobileTopBar(context),
-            Expanded(
-              child: _buildSectionBody(
-                context,
-                state,
-                usingDemoGateway,
-                isDesktop: false,
+        Positioned.fill(
+          child: _buildSectionBody(
+            context,
+            state,
+            usingDemoGateway,
+            isDesktop: false,
+          ),
+        ),
+        // Non-scrolled header background & centered brand title; completely
+        // non-blocking once scrolled so items underneath remain clickable.
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: _mobileTopBarHeight,
+          child: IgnorePointer(
+            ignoring: scrolled,
+            child: AnimatedOpacity(
+              duration: const Duration(milliseconds: 140),
+              curve: Curves.easeOut,
+              opacity: scrolled ? 0.0 : 1.0,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 68),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).scaffoldBackgroundColor,
+                  border: Border(
+                    bottom: BorderSide(
+                      color: p.outlineVariant.withValues(alpha: 0.35),
+                    ),
+                  ),
+                ),
+                child: Center(
+                  child: AnimatedScale(
+                    duration: const Duration(milliseconds: 140),
+                    scale: scrolled ? 0.95 : 1.0,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const TGramBrandLogo(size: 28),
+                        const SizedBox(width: 10),
+                        Flexible(
+                          child: Text(
+                            'TGramDrive',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleLarge
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.25,
+                                ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
             ),
-          ],
+          ),
+        ),
+        Positioned(
+          top: 10,
+          left: 16,
+          child: Builder(
+            builder: (ctx) => _FloatingTopButton(
+              scrolled: scrolled,
+              tooltip: 'Open navigation menu',
+              onTap: () => Scaffold.of(ctx).openDrawer(),
+              child: const Icon(Icons.menu_rounded, size: 22),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 11,
+          right: 16,
+          child: _buildAccountAvatarButton(context, floatingGlass: scrolled),
         ),
         if (state.section != VirtualNavSection.settings)
           Positioned.fill(
@@ -1104,116 +1389,59 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     );
   }
 
-  Widget _buildMobileTopBar(BuildContext context) {
-    final p = context.palette;
-    final scrolled = _isMobileScrolled;
-
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
-      curve: Curves.easeOut,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      decoration: BoxDecoration(
-        color: scrolled
-            ? Colors.transparent
-            : Theme.of(context).scaffoldBackgroundColor,
-        border: Border(
-          bottom: BorderSide(
-            color: scrolled
-                ? Colors.transparent
-                : p.outlineVariant.withValues(alpha: 0.35),
-          ),
-        ),
-      ),
-      child: Row(
-        children: [
-          Builder(
-            builder: (ctx) => _FloatingTopButton(
-              scrolled: scrolled,
-              tooltip: 'Open navigation menu',
-              onTap: () => Scaffold.of(ctx).openDrawer(),
-              child: const Icon(Icons.menu_rounded, size: 22),
-            ),
-          ),
-          Expanded(
-            child: AnimatedOpacity(
-              duration: const Duration(milliseconds: 140),
-              opacity: scrolled ? 0.0 : 1.0,
-              child: AnimatedScale(
-                duration: const Duration(milliseconds: 140),
-                scale: scrolled ? 0.95 : 1.0,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const TGramBrandLogo(size: 28),
-                    const SizedBox(width: 10),
-                    Flexible(
-                      child: Text(
-                        'TGramDrive',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.25,
-                            ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          _buildAccountAvatarButton(context, floatingGlass: scrolled),
-        ],
-      ),
-    );
-  }
-
   Widget _buildAccountAvatarButton(
     BuildContext context, {
     bool floatingGlass = false,
   }) {
     final p = context.palette;
-    final user = ref.watch(authProvider.select((a) => a.user));
-    final initials = user?.initials;
+    final initials = ref.watch(authProvider.select((a) => a.user?.initials));
+    final photoBytes =
+        ref.watch(authProvider.select((a) => a.profilePhotoBytes));
     return Tooltip(
       message: 'Account & settings',
       child: InkWell(
         key: const ValueKey('top_bar_account_button'),
         onTap: () => showAccountMenuSheet(context, ref),
         customBorder: const CircleBorder(),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: floatingGlass
-                ? p.surfaceContainerLow.withValues(alpha: 0.88)
-                : p.primaryContainer.withValues(alpha: 0.22),
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: p.primary.withValues(alpha: 0.35),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(999),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(
+              sigmaX: floatingGlass ? 14 : 0,
+              sigmaY: floatingGlass ? 14 : 0,
             ),
-            boxShadow: floatingGlass
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.18),
-                      blurRadius: 12,
-                      offset: const Offset(0, 4),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Center(
-            child: initials != null && initials.isNotEmpty
-                ? Text(
-                    initials,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: p.primary,
-                          fontWeight: FontWeight.w700,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color: floatingGlass
+                    ? p.surfaceContainerLow.withValues(alpha: 0.85)
+                    : p.primaryContainer.withValues(alpha: 0.22),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: floatingGlass
+                      ? p.outlineVariant.withValues(alpha: 0.5)
+                      : p.primary.withValues(alpha: 0.35),
+                ),
+                boxShadow: floatingGlass
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.18),
+                          blurRadius: 12,
+                          offset: const Offset(0, 4),
                         ),
-                  )
-                : Icon(Icons.person_rounded, size: 20, color: p.primary),
+                      ]
+                    : null,
+              ),
+              child: UserProfileAvatar(
+                photoBytes: photoBytes,
+                initials: initials,
+                size: 38,
+                backgroundColor: Colors.transparent,
+                textColor: p.primary,
+              ),
+            ),
           ),
         ),
       ),
@@ -1227,7 +1455,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     required bool isDesktop,
   }) {
     return switch (state.section) {
-      VirtualNavSection.settings => const SettingsScreen(embedded: true),
+      VirtualNavSection.settings => Padding(
+          padding: EdgeInsets.only(top: isDesktop ? 0 : _mobileTopBarHeight),
+          child: const SettingsScreen(embedded: true),
+        ),
       VirtualNavSection.media =>
         _buildMediaGalleryPane(context, state, isDesktop: isDesktop),
       VirtualNavSection.search =>
@@ -1253,10 +1484,11 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       if (closeOnTap) Navigator.of(context).pop();
     }
 
-    return Container(
+    return Material(
       color: p.surfaceContainerLow,
-      padding: const EdgeInsets.all(16),
-      child: Column(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
         children: [
           if (closeOnTap) ...[
             Row(
@@ -1497,6 +1729,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             ),
           ),
         ],
+        ),
       ),
     );
   }
@@ -1633,11 +1866,17 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                 n.category == FileCategory.video))
         .toList();
 
+    final showBatchBar = state.isSelectionMode || state.selectedIds.length > 1;
     return Column(
       children: [
-        if (state.isSelectionMode || state.selectedIds.length > 1)
+        if (showBatchBar)
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+            padding: EdgeInsets.fromLTRB(
+              16,
+              (isDesktop ? 10 : _mobileTopBarHeight + 10),
+              16,
+              8,
+            ),
             child: _buildBatchActionBar(context, state),
           ),
         if (isDesktop)
@@ -1715,7 +1954,12 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
                 )
               : GridView.builder(
                   controller: isDesktop ? null : _mobileScrollCtrl,
-                  padding: EdgeInsets.only(bottom: isDesktop ? 24 : 104),
+                  padding: EdgeInsets.only(
+                    top: isDesktop
+                        ? 0
+                        : (showBatchBar ? 0 : _mobileTopBarHeight),
+                    bottom: isDesktop ? 24 : 104,
+                  ),
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: isDesktop ? 4 : 2,
                     crossAxisSpacing: 1,
@@ -1799,6 +2043,10 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     return CustomScrollView(
       controller: isDesktop ? null : _mobileScrollCtrl,
       slivers: [
+        if (!isDesktop)
+          const SliverToBoxAdapter(
+            child: SizedBox(height: _mobileTopBarHeight),
+          ),
         if (state.isSelectionMode || state.selectedIds.length > 1)
           SliverToBoxAdapter(
             child: Padding(
@@ -2017,14 +2265,16 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
     final files = _applyFilesChipFilter(rawFiles);
     final groups = _groupFilesByDate(files);
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-        isDesktop ? 20 : 16,
-        isDesktop ? 16 : 12,
-        isDesktop ? 20 : 16,
-        0,
-      ),
-      child: Column(
+    final showHeaderRow = state.breadcrumbs.isNotEmpty ||
+        state.section != VirtualNavSection.myFolders ||
+        isDesktop;
+    final showBatchBar =
+        state.isSelectionMode || state.selectedIds.length > 1;
+    final hasActiveTransfer = state.transfers.any((t) =>
+        t.state == TransferState.running || t.state == TransferState.queued);
+
+    Widget buildHeaderControls() {
+      return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           StatusBanner(
@@ -2034,9 +2284,7 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             onRestoreSync: () => ctrl.restoreSavedMessagesIndex(),
             onDismissSyncBanner: () => ctrl.dismissSyncBanner(),
           ),
-          if (state.breadcrumbs.isNotEmpty ||
-              state.section != VirtualNavSection.myFolders ||
-              isDesktop) ...[
+          if (showHeaderRow) ...[
             Row(
               children: [
                 Expanded(child: _buildBreadcrumbs(context, state)),
@@ -2091,175 +2339,195 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
             ),
             const SizedBox(height: 12),
           ],
-          if (state.isSelectionMode || state.selectedIds.length > 1) ...[
+          if (showBatchBar) ...[
             _buildBatchActionBar(context, state),
             const SizedBox(height: 10),
           ],
+        ],
+      );
+    }
+
+    final fileSlivers = <Widget>[
+      if (!isDesktop) ...[
+        const SliverToBoxAdapter(
+          child: SizedBox(height: _mobileTopBarHeight + 12),
+        ),
+        SliverToBoxAdapter(child: buildHeaderControls()),
+      ],
+      if (folders.isNotEmpty) ...[
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(
+              children: [
+                Text(
+                  'Folders',
+                  style: Theme.of(context).textTheme.headlineMedium,
+                ),
+                const Spacer(),
+                Text(
+                  state.isGridView
+                      ? '${folders.length} items'
+                      : '${folders.length} folders',
+                  style: TGramTypography.mono(
+                    fontSize: 12,
+                    color: p.onSurfaceVariant,
+                  ),
+                ),
+                if (files.isEmpty && !state.isSelectionMode) ...[
+                  const SizedBox(width: 6),
+                  _buildMultiSelectButton(context),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (state.isGridView)
+          SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: isDesktop ? 4 : 2,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
+              mainAxisExtent: 104,
+            ),
+            itemCount: folders.length,
+            itemBuilder: (_, i) =>
+                _buildFolderGridCard(context, folders[i], state),
+          )
+        else
+          SliverToBoxAdapter(
+            child: SizedBox(
+              height: 64,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: folders.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (_, i) =>
+                    _buildFolderCompactCard(context, folders[i], state),
+              ),
+            ),
+          ),
+        const SliverToBoxAdapter(child: SizedBox(height: 22)),
+      ],
+      if (rawFiles.isNotEmpty || _filesChip != _FilesFilterChip.all) ...[
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    'Files',
+                    style: Theme.of(context).textTheme.headlineMedium,
+                  ),
+                  const Spacer(),
+                  if (!state.isSelectionMode) _buildMultiSelectButton(context),
+                  _buildSortButton(context, state),
+                  const SizedBox(width: 4),
+                  _buildViewModeToggle(context, state),
+                ],
+              ),
+              const SizedBox(height: 10),
+              _buildFilesTypeChipsRow(context, state),
+              const SizedBox(height: 14),
+            ],
+          ),
+        ),
+        if (files.isEmpty)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 32),
+              child: Center(
+                child: Text(
+                  'No files match this filter',
+                  style: Theme.of(context)
+                      .textTheme
+                      .bodyMedium
+                      ?.copyWith(color: p.onSurfaceVariant),
+                ),
+              ),
+            ),
+          )
+        else
+          for (final group in groups) ...[
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    group.label,
+                    style: Theme.of(context)
+                        .textTheme
+                        .labelMedium
+                        ?.copyWith(color: p.onSurfaceVariant),
+                  ),
+                ),
+              ),
+            ),
+            if (state.isGridView)
+              SliverGrid.builder(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: isDesktop ? 4 : 2,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  mainAxisExtent: 162,
+                ),
+                itemCount: group.items.length,
+                itemBuilder: (_, i) => _buildFileGridCard(
+                  context,
+                  group.items[i],
+                  state,
+                  siblings: files,
+                ),
+              )
+            else
+              SliverList.separated(
+                itemCount: group.items.length,
+                separatorBuilder: (_, _) => const SizedBox(height: 6),
+                itemBuilder: (_, i) => _buildFileListCard(
+                  context,
+                  group.items[i],
+                  state,
+                  siblings: files,
+                ),
+              ),
+            const SliverToBoxAdapter(child: SizedBox(height: 16)),
+          ],
+      ],
+      SliverToBoxAdapter(
+        child: SizedBox(height: isDesktop ? 24 : 104),
+      ),
+    ];
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        isDesktop ? 20 : 16,
+        isDesktop ? 16 : 0,
+        isDesktop ? 20 : 16,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (isDesktop) buildHeaderControls(),
           Expanded(
             child: folders.isEmpty && files.isEmpty
-                ? _buildEmptyState(context, state)
+                ? Column(
+                    children: [
+                      if (!isDesktop) ...[
+                        const SizedBox(height: _mobileTopBarHeight + 12),
+                        buildHeaderControls(),
+                      ],
+                      Expanded(child: _buildEmptyState(context, state)),
+                    ],
+                  )
                 : CustomScrollView(
                     controller: isDesktop ? null : _mobileScrollCtrl,
-                    slivers: [
-                      if (folders.isNotEmpty) ...[
-                        SliverToBoxAdapter(
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: Row(
-                              children: [
-                                Text(
-                                  'Folders',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .headlineMedium,
-                                ),
-                                const Spacer(),
-                                Text(
-                                  state.isGridView
-                                      ? '${folders.length} items'
-                                      : '${folders.length} folders',
-                                  style: TGramTypography.mono(
-                                    fontSize: 12,
-                                    color: p.onSurfaceVariant,
-                                  ),
-                                ),
-                                if (files.isEmpty && !state.isSelectionMode) ...[
-                                  const SizedBox(width: 6),
-                                  _buildMultiSelectButton(context),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                        if (state.isGridView)
-                          SliverGrid.builder(
-                            gridDelegate:
-                                SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: isDesktop ? 4 : 2,
-                              crossAxisSpacing: 12,
-                              mainAxisSpacing: 12,
-                              mainAxisExtent: 104,
-                            ),
-                            itemCount: folders.length,
-                            itemBuilder: (_, i) => _buildFolderGridCard(
-                                context, folders[i], state),
-                          )
-                        else
-                          SliverToBoxAdapter(
-                            child: SizedBox(
-                              height: 64,
-                              child: ListView.separated(
-                                scrollDirection: Axis.horizontal,
-                                itemCount: folders.length,
-                                separatorBuilder: (_, _) =>
-                                    const SizedBox(width: 8),
-                                itemBuilder: (_, i) => _buildFolderCompactCard(
-                                    context, folders[i], state),
-                              ),
-                            ),
-                          ),
-                        const SliverToBoxAdapter(child: SizedBox(height: 22)),
-                      ],
-                      if (rawFiles.isNotEmpty || _filesChip != _FilesFilterChip.all) ...[
-                        SliverToBoxAdapter(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    'Files',
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .headlineMedium,
-                                  ),
-                                  const Spacer(),
-                                  if (!state.isSelectionMode)
-                                    _buildMultiSelectButton(context),
-                                  _buildSortButton(context, state),
-                                  const SizedBox(width: 4),
-                                  _buildViewModeToggle(context, state),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              _buildFilesTypeChipsRow(context, state),
-                              const SizedBox(height: 14),
-                            ],
-                          ),
-                        ),
-                        if (files.isEmpty)
-                          SliverToBoxAdapter(
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 32),
-                              child: Center(
-                                child: Text(
-                                  'No files match this filter',
-                                  style: Theme.of(context)
-                                      .textTheme
-                                      .bodyMedium
-                                      ?.copyWith(color: p.onSurfaceVariant),
-                                ),
-                              ),
-                            ),
-                          )
-                        else
-                          for (final group in groups) ...[
-                            SliverToBoxAdapter(
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Align(
-                                  alignment: Alignment.centerRight,
-                                  child: Text(
-                                    group.label,
-                                    style: Theme.of(context)
-                                        .textTheme
-                                        .labelMedium
-                                        ?.copyWith(color: p.onSurfaceVariant),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (state.isGridView)
-                              SliverGrid.builder(
-                                gridDelegate:
-                                    SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: isDesktop ? 4 : 2,
-                                  crossAxisSpacing: 12,
-                                  mainAxisSpacing: 12,
-                                  mainAxisExtent: 162,
-                                ),
-                                itemCount: group.items.length,
-                                itemBuilder: (_, i) => _buildFileGridCard(
-                                  context,
-                                  group.items[i],
-                                  state,
-                                  siblings: files,
-                                ),
-                              )
-                            else
-                              SliverList.separated(
-                                itemCount: group.items.length,
-                                separatorBuilder: (_, _) =>
-                                    const SizedBox(height: 6),
-                                itemBuilder: (_, i) => _buildFileListCard(
-                                  context,
-                                  group.items[i],
-                                  state,
-                                  siblings: files,
-                                ),
-                              ),
-                            const SliverToBoxAdapter(child: SizedBox(height: 16)),
-                          ],
-                      ],
-                      SliverToBoxAdapter(
-                        child: SizedBox(height: isDesktop ? 24 : 104),
-                      ),
-                    ],
+                    slivers: fileSlivers,
                   ),
           ),
-          if (state.transfers.any((t) =>
-              t.state == TransferState.running ||
-              t.state == TransferState.queued)) ...[
+          if (hasActiveTransfer) ...[
             const SizedBox(height: 8),
             ActiveTransferBar(transfers: state.transfers),
             SizedBox(height: isDesktop ? 10 : 88),

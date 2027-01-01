@@ -490,4 +490,7 @@ class DemoTelegramGateway implements TelegramGateway {
       chatTitle: chatId == _demoUser.id ? 'Saved Messages' : 'Demo Channel',
     );
   }
+
+  @override
+  Future<Uint8List?> downloadMyProfilePhoto() async => null;
 }

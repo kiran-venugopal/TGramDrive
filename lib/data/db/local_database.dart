@@ -9,6 +9,24 @@ import '../models/tag_item.dart';
 import 'db_opener.dart';
 import 'schema.dart';
 
+class SyncNameConflict {
+  const SyncNameConflict({
+    required this.nodeId,
+    required this.originalName,
+    required this.resolvedName,
+    required this.parentId,
+    required this.locationPath,
+    required this.isFolder,
+  });
+
+  final String nodeId;
+  final String originalName;
+  final String resolvedName;
+  final String? parentId;
+  final String locationPath;
+  final bool isFolder;
+}
+
 /// Local-first SQLite store using WAL mode (native) or IndexedDB Wasm VFS (web),
 /// 5000ms busy timeout, and FTS5 full-text search. Isolated per Telegram `user_id`.
 class LocalDatabase {
@@ -19,6 +37,9 @@ class LocalDatabase {
 
   static const _effectiveDateExpr =
       'CASE WHEN n.is_folder = 1 THEN n.updated_at ELSE COALESCE(NULLIF(n.created_at, 0), n.updated_at) END';
+
+  static const _activeSourceClause =
+      '(n.is_folder = 1 OR n.source_chat_id IS NULL OR COALESCE(s.is_active, 0) = 1)';
 
   static Future<LocalDatabase> openForUser({
     String? baseDirPath,
@@ -47,6 +68,11 @@ class LocalDatabase {
     db.execute('PRAGMA foreign_keys = ON;');
     db.execute('PRAGMA busy_timeout = 5000;');
     db.execute(DbSchema.createTablesSql);
+    _ensureColumn('mounted_sources', 'updated_at', 'INTEGER NOT NULL DEFAULT 0');
+    _ensureColumn('backing_messages', 'telegram_unique_id', 'TEXT');
+    db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_backing_messages_unique ON backing_messages(telegram_unique_id);',
+    );
     db.execute(DbSchema.createFtsSql);
 
     if (getMeta('schema_version') == null) {
@@ -62,6 +88,14 @@ class LocalDatabase {
       setMeta('device_id', Formatters.newUuidV7());
     }
     deduplicateAutoIndexedFiles(rebuildFts: true);
+  }
+
+  void _ensureColumn(String table, String column, String definition) {
+    final cols = db.select('PRAGMA table_info($table)');
+    final has = cols.any((r) => r['name'] == column);
+    if (!has) {
+      db.execute('ALTER TABLE $table ADD COLUMN $column $definition;');
+    }
   }
 
   void close() {
@@ -148,17 +182,15 @@ class LocalDatabase {
     final now = DateTime.now().millisecondsSinceEpoch;
     final selectedIds = selected.map((s) => s.chatId).toSet();
     _inTransaction(() {
-      // Deactivate previously mounted channels that were unchecked (removes virtual entries locally without touching Telegram)
+      // Deactivate previously mounted channels that were unchecked while keeping
+      // background file references (parent folders, tags, notes) intact so
+      // re-mounting or discovering the same file in another source preserves placement.
       final existing = getMountedSources(onlyActive: false);
       for (final old in existing) {
-        if (!selectedIds.contains(old.chatId)) {
+        if (!selectedIds.contains(old.chatId) && old.isActive) {
           db.execute(
-            'UPDATE mounted_sources SET is_active = 0 WHERE chat_id = ?',
-            [old.chatId],
-          );
-          db.execute(
-            'DELETE FROM fs_nodes WHERE source_chat_id = ? AND is_folder = 0',
-            [old.chatId],
+            'UPDATE mounted_sources SET is_active = 0, updated_at = ? WHERE chat_id = ?',
+            [now, old.chatId],
           );
         }
       }
@@ -167,8 +199,8 @@ class LocalDatabase {
           '''
           INSERT INTO mounted_sources(
             chat_id, access_hash, title, source_type, can_post, can_delete,
-            member_count, file_count_hint, last_indexed_msg_id, is_active, added_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            member_count, file_count_hint, last_indexed_msg_id, is_active, added_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
           ON CONFLICT(chat_id) DO UPDATE SET
             access_hash = excluded.access_hash,
             title = excluded.title,
@@ -177,7 +209,8 @@ class LocalDatabase {
             can_delete = excluded.can_delete,
             member_count = excluded.member_count,
             file_count_hint = excluded.file_count_hint,
-            is_active = 1
+            is_active = 1,
+            updated_at = excluded.updated_at
           ''',
           [
             ch.chatId,
@@ -190,6 +223,7 @@ class LocalDatabase {
             ch.fileCountHint,
             ch.lastIndexedMsgId,
             ch.addedAt > 0 ? ch.addedAt : now,
+            now,
           ],
         );
       }
@@ -229,15 +263,33 @@ class LocalDatabase {
     required String? parentId,
     required String name,
     String? excludeNodeId,
+    bool onlyActiveSources = true,
+  }) {
+    return _findCollidingSibling(
+          parentId: parentId,
+          name: name,
+          excludeNodeId: excludeNodeId,
+          onlyActiveSources: onlyActiveSources,
+        ) !=
+        null;
+  }
+
+  ({String id, bool isFolder})? _findCollidingSibling({
+    required String? parentId,
+    required String name,
+    String? excludeNodeId,
+    bool onlyActiveSources = true,
   }) {
     final trimmed = name.trim();
     final rows = db.select(
       '''
-      SELECT id FROM fs_nodes
-      WHERE is_trashed = 0
-        AND ${parentId == null ? 'parent_id IS NULL' : 'parent_id = ?'}
-        AND LOWER(name) = LOWER(?)
-        ${excludeNodeId != null ? 'AND id != ?' : ''}
+      SELECT n.id, n.is_folder FROM fs_nodes n
+      LEFT JOIN mounted_sources s ON n.source_chat_id = s.chat_id
+      WHERE n.is_trashed = 0
+        AND ${parentId == null ? 'n.parent_id IS NULL' : 'n.parent_id = ?'}
+        AND LOWER(n.name) = LOWER(?)
+        ${excludeNodeId != null ? 'AND n.id != ?' : ''}
+        ${onlyActiveSources ? 'AND $_activeSourceClause' : ''}
       LIMIT 1
       ''',
       [
@@ -246,7 +298,67 @@ class LocalDatabase {
         ?excludeNodeId,
       ],
     );
-    return rows.isNotEmpty;
+    if (rows.isEmpty) return null;
+    return (
+      id: rows.first['id'] as String,
+      isFolder: (rows.first['is_folder'] as int? ?? 0) == 1,
+    );
+  }
+
+  List<String> getSiblingNames({
+    required String? parentId,
+    Set<String> excludeNodeIds = const {},
+  }) {
+    final rows = db.select(
+      '''
+      SELECT n.id, n.name FROM fs_nodes n
+      LEFT JOIN mounted_sources s ON n.source_chat_id = s.chat_id
+      WHERE n.is_trashed = 0
+        AND ${parentId == null ? 'n.parent_id IS NULL' : 'n.parent_id = ?'}
+        AND $_activeSourceClause
+      ''',
+      [?parentId],
+    );
+    return [
+      for (final r in rows)
+        if (!excludeNodeIds.contains(r['id'] as String)) r['name'] as String,
+    ];
+  }
+
+  String suggestNonConflictingName({
+    required String? parentId,
+    required String desiredName,
+    required bool isFolder,
+    String suffixLabel = 'Conflict Copy',
+    Set<String> extraTakenLowerNames = const {},
+    Set<String> excludeNodeIds = const {},
+    bool numbered = false,
+  }) {
+    final taken = <String>{
+      for (final existing in getSiblingNames(
+        parentId: parentId,
+        excludeNodeIds: excludeNodeIds,
+      ))
+        existing.toLowerCase(),
+      ...extraTakenLowerNames,
+    };
+    final trimmed = desiredName.trim();
+    if (!taken.contains(trimmed.toLowerCase())) return trimmed;
+
+    final ext = isFolder ? '' : Formatters.extensionOf(trimmed);
+    final base = ext.isEmpty
+        ? trimmed
+        : trimmed.substring(0, trimmed.length - ext.length - 1);
+
+    var attempt = 1;
+    while (true) {
+      final suffix = numbered
+          ? ' (${attempt + 1})'
+          : (attempt == 1 ? ' ($suffixLabel)' : ' ($suffixLabel $attempt)');
+      final candidate = ext.isEmpty ? '$base$suffix' : '$base$suffix.$ext';
+      if (!taken.contains(candidate.toLowerCase())) return candidate;
+      attempt++;
+    }
   }
 
   FsNode createFolder({
@@ -281,12 +393,19 @@ class LocalDatabase {
   }
 
   /// Inserts or updates a file discovered by channel indexing or added by user.
+  ///
+  /// When [relinkUnmounted] is true (e.g. channel indexing or root uploads),
+  /// checks for archived background file references from unmounted sources
+  /// matching [telegramUniqueId], [sha256], or `(name, sizeBytes)` and relinks
+  /// them in-place to the new source so their folder placement, tags, and notes
+  /// are restored without creating duplicates.
   FsNode upsertTelegramFile({
     String? existingNodeId,
     String? parentId,
     required int sourceChatId,
     required int messageId,
     String? telegramFileId,
+    String? telegramUniqueId,
     required String name,
     String? mimeType,
     required int sizeBytes,
@@ -294,8 +413,15 @@ class LocalDatabase {
     String? note,
     int? createdAt,
     bool bumpSyncRevision = true,
+    bool relinkUnmounted = false,
   }) {
     final now = DateTime.now().millisecondsSinceEpoch;
+    final cleanUniqueId =
+        telegramUniqueId != null && telegramUniqueId.trim().isNotEmpty
+            ? telegramUniqueId.trim()
+            : null;
+    final cleanSha =
+        sha256 != null && sha256.trim().isNotEmpty ? sha256.trim() : null;
 
     // Check if backing message already indexed to stay idempotent
     final existing = db.select(
@@ -306,15 +432,42 @@ class LocalDatabase {
       final nodeId = existing.first['node_id'] as String;
       final existingNode = getNodeById(nodeId);
       if (existingNode != null) {
+        if (cleanUniqueId != null &&
+            existingNode.backingMessage?.telegramUniqueId == null) {
+          db.execute(
+            '''
+            UPDATE backing_messages
+            SET telegram_unique_id = COALESCE(telegram_unique_id, ?)
+            WHERE node_id = ?
+            ''',
+            [cleanUniqueId, nodeId],
+          );
+        }
         return existingNode;
       }
       db.execute('DELETE FROM backing_messages WHERE node_id = ?', [nodeId]);
     }
 
-    final id = existingNodeId ?? Formatters.newUuidV7();
     final safeName = Formatters.isValidNodeName(name)
         ? name.trim()
         : 'file_${messageId}_$now';
+
+    if (existingNodeId == null && relinkUnmounted) {
+      final relinked = _tryRelinkUnmountedReferences(
+        newSourceChatId: sourceChatId,
+        newMessageId: messageId,
+        newFileId: telegramFileId,
+        newUniqueId: cleanUniqueId,
+        newSha256: cleanSha,
+        newName: safeName,
+        newSizeBytes: sizeBytes,
+      );
+      if (relinked != null) {
+        return relinked;
+      }
+    }
+
+    final id = existingNodeId ?? Formatters.newUuidV7();
 
     _inTransaction(() {
       db.execute(
@@ -337,7 +490,7 @@ class LocalDatabase {
           safeName,
           mimeType,
           sizeBytes,
-          sha256,
+          cleanSha,
           note,
           createdAt ?? now,
           createdAt ?? now,
@@ -345,14 +498,16 @@ class LocalDatabase {
       );
       db.execute(
         '''
-        INSERT INTO backing_messages(node_id, chat_id, message_id, telegram_file_id)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO backing_messages(
+          node_id, chat_id, message_id, telegram_file_id, telegram_unique_id
+        ) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(node_id) DO UPDATE SET
           chat_id = excluded.chat_id,
           message_id = excluded.message_id,
-          telegram_file_id = COALESCE(excluded.telegram_file_id, backing_messages.telegram_file_id)
+          telegram_file_id = COALESCE(excluded.telegram_file_id, backing_messages.telegram_file_id),
+          telegram_unique_id = COALESCE(excluded.telegram_unique_id, backing_messages.telegram_unique_id)
         ''',
-        [id, sourceChatId, messageId, telegramFileId],
+        [id, sourceChatId, messageId, telegramFileId, cleanUniqueId],
       );
       _upsertFtsRow(id);
       if (bumpSyncRevision) {
@@ -360,6 +515,108 @@ class LocalDatabase {
       }
     });
     return getNodeById(id)!;
+  }
+
+  FsNode? _tryRelinkUnmountedReferences({
+    required int newSourceChatId,
+    required int newMessageId,
+    required String? newFileId,
+    required String? newUniqueId,
+    required String? newSha256,
+    required String newName,
+    required int newSizeBytes,
+  }) {
+    List<Row> matches = const [];
+
+    const baseSelect = '''
+      SELECT n.id, b.chat_id AS old_chat_id, b.message_id AS old_message_id
+      FROM fs_nodes n
+      INNER JOIN backing_messages b ON b.node_id = n.id
+      LEFT JOIN mounted_sources s ON n.source_chat_id = s.chat_id
+      WHERE n.is_folder = 0
+        AND n.is_trashed = 0
+        AND n.source_chat_id IS NOT NULL
+        AND COALESCE(s.is_active, 0) = 0
+    ''';
+
+    if (newUniqueId != null) {
+      matches = db.select(
+        '''
+        $baseSelect
+          AND b.telegram_unique_id = ?
+        ORDER BY (n.parent_id IS NOT NULL) DESC, n.updated_at DESC
+        ''',
+        [newUniqueId],
+      );
+    }
+
+    if (matches.isEmpty && newSha256 != null) {
+      matches = db.select(
+        '''
+        $baseSelect
+          AND n.sha256 = ?
+        ORDER BY (n.parent_id IS NOT NULL) DESC, n.updated_at DESC
+        ''',
+        [newSha256],
+      );
+    }
+
+    if (matches.isEmpty && newSizeBytes > 0) {
+      matches = db.select(
+        '''
+        $baseSelect
+          AND LOWER(n.name) = LOWER(?)
+          AND n.size_bytes = ?
+        ORDER BY (n.parent_id IS NOT NULL) DESC, n.updated_at DESC
+        ''',
+        [newName, newSizeBytes],
+      );
+    }
+
+    if (matches.isEmpty) return null;
+
+    // Relink all unmounted references that shared the first matched old backing message
+    // (preserving any copyReference entries across folders).
+    final first = matches.first;
+    final oldChatId = first['old_chat_id'] as int;
+    final oldMsgId = first['old_message_id'] as int;
+    final nodeIdsToRelink = <String>[
+      for (final r in matches)
+        if (r['old_chat_id'] == oldChatId && r['old_message_id'] == oldMsgId)
+          r['id'] as String,
+    ];
+    if (nodeIdsToRelink.isEmpty) return null;
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _inTransaction(() {
+      for (final nodeId in nodeIdsToRelink) {
+        db.execute(
+          '''
+          UPDATE fs_nodes
+          SET source_chat_id = ?,
+              sha256 = COALESCE(sha256, ?),
+              is_missing_on_telegram = 0,
+              updated_at = ?
+          WHERE id = ?
+          ''',
+          [newSourceChatId, newSha256, now, nodeId],
+        );
+        db.execute(
+          '''
+          UPDATE backing_messages
+          SET chat_id = ?,
+              message_id = ?,
+              telegram_file_id = COALESCE(?, telegram_file_id),
+              telegram_unique_id = COALESCE(?, telegram_unique_id)
+          WHERE node_id = ?
+          ''',
+          [newSourceChatId, newMessageId, newFileId, newUniqueId, nodeId],
+        );
+        _upsertFtsRow(nodeId);
+      }
+      bumpRevision();
+    });
+    return getNodeById(nodeIdsToRelink.first);
   }
 
   void renameNode(String nodeId, String newName) {
@@ -388,7 +645,11 @@ class LocalDatabase {
   }
 
   /// O(1) batch move inside a single atomic SQLite transaction (FR-4.3).
-  void moveNodes(List<String> nodeIds, String? destinationFolderId) {
+  void moveNodes(
+    List<String> nodeIds,
+    String? destinationFolderId, {
+    Map<String, String>? renamedNames,
+  }) {
     if (nodeIds.isEmpty) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     _inTransaction(() {
@@ -397,10 +658,22 @@ class LocalDatabase {
         if (destinationFolderId != null && _isDescendant(destinationFolderId, id)) {
           throw StateError('Cannot move a folder into its own subfolder.');
         }
-        db.execute(
-          'UPDATE fs_nodes SET parent_id = ?, updated_at = ? WHERE id = ?',
-          [destinationFolderId, now, id],
-        );
+        final customName = renamedNames?[id]?.trim();
+        if (customName != null && customName.isNotEmpty) {
+          if (!Formatters.isValidNodeName(customName)) {
+            throw ArgumentError('Invalid name: "$customName"');
+          }
+          db.execute(
+            'UPDATE fs_nodes SET parent_id = ?, name = ?, updated_at = ? WHERE id = ?',
+            [destinationFolderId, customName, now, id],
+          );
+          _upsertFtsRow(id);
+        } else {
+          db.execute(
+            'UPDATE fs_nodes SET parent_id = ?, updated_at = ? WHERE id = ?',
+            [destinationFolderId, now, id],
+          );
+        }
       }
       bumpRevision();
     });
@@ -467,14 +740,16 @@ class LocalDatabase {
       if (original.backingMessage != null) {
         db.execute(
           '''
-          INSERT INTO backing_messages(node_id, chat_id, message_id, telegram_file_id)
-          VALUES (?, ?, ?, ?)
+          INSERT INTO backing_messages(
+            node_id, chat_id, message_id, telegram_file_id, telegram_unique_id
+          ) VALUES (?, ?, ?, ?, ?)
           ''',
           [
             newId,
             original.backingMessage!.chatId,
             original.backingMessage!.messageId,
             original.backingMessage!.telegramFileId,
+            original.backingMessage!.telegramUniqueId,
           ],
         );
       }
@@ -712,7 +987,8 @@ class LocalDatabase {
     final rows = db.select(
       '''
       SELECT n.*, s.title AS source_title,
-             b.chat_id AS bm_chat_id, b.message_id AS bm_message_id, b.telegram_file_id AS bm_file_id,
+             b.chat_id AS bm_chat_id, b.message_id AS bm_message_id,
+             b.telegram_file_id AS bm_file_id, b.telegram_unique_id AS bm_unique_id,
              c.local_path AS cache_path
       FROM fs_nodes n
       LEFT JOIN mounted_sources s ON n.source_chat_id = s.chat_id
@@ -768,7 +1044,7 @@ class LocalDatabase {
       return results;
     }
 
-    final where = <String>[];
+    final where = <String>[_activeSourceClause];
     final args = <Object?>[];
 
     switch (section) {
@@ -817,7 +1093,8 @@ class LocalDatabase {
     final rows = db.select(
       '''
       SELECT n.*, s.title AS source_title,
-             b.chat_id AS bm_chat_id, b.message_id AS bm_message_id, b.telegram_file_id AS bm_file_id,
+             b.chat_id AS bm_chat_id, b.message_id AS bm_message_id,
+             b.telegram_file_id AS bm_file_id, b.telegram_unique_id AS bm_unique_id,
              c.local_path AS cache_path
       FROM fs_nodes n
       LEFT JOIN mounted_sources s ON n.source_chat_id = s.chat_id
@@ -845,7 +1122,7 @@ class LocalDatabase {
     FileSortField sortBy = FileSortField.updated,
     bool ascending = false,
   }) {
-    final where = <String>['n.is_trashed = 0'];
+    final where = <String>['n.is_trashed = 0', _activeSourceClause];
     final args = <Object?>[];
     String joinFts = '';
 
@@ -908,7 +1185,8 @@ class LocalDatabase {
     final rows = db.select(
       '''
       SELECT n.*, s.title AS source_title,
-             b.chat_id AS bm_chat_id, b.message_id AS bm_message_id, b.telegram_file_id AS bm_file_id,
+             b.chat_id AS bm_chat_id, b.message_id AS bm_message_id,
+             b.telegram_file_id AS bm_file_id, b.telegram_unique_id AS bm_unique_id,
              c.local_path AS cache_path
       FROM fs_nodes n
       $joinFts
@@ -987,10 +1265,13 @@ class LocalDatabase {
       final fPlaceholders = List.filled(folderIds.length, '?').join(',');
       final countRows = db.select(
         '''
-        SELECT parent_id, COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS total_size
-        FROM fs_nodes
-        WHERE parent_id IN ($fPlaceholders) AND is_trashed = 0
-        GROUP BY parent_id
+        SELECT c.parent_id, COUNT(*) AS cnt, COALESCE(SUM(c.size_bytes), 0) AS total_size
+        FROM fs_nodes c
+        LEFT JOIN mounted_sources s ON c.source_chat_id = s.chat_id
+        WHERE c.parent_id IN ($fPlaceholders)
+          AND c.is_trashed = 0
+          AND (c.is_folder = 1 OR c.source_chat_id IS NULL OR COALESCE(s.is_active, 0) = 1)
+        GROUP BY c.parent_id
         ''',
         folderIds,
       );
@@ -1033,6 +1314,7 @@ class LocalDatabase {
                 chatId: bmChat,
                 messageId: bmMsg,
                 telegramFileId: r['bm_file_id'] as String?,
+                telegramUniqueId: r['bm_unique_id'] as String?,
               )
             : null,
         tags: tagsByNode[id] ?? const [],
@@ -1090,10 +1372,11 @@ class LocalDatabase {
   ({int totalFiles, int totalFolders, int totalBytes}) getLibraryStats() {
     final row = db.select('''
       SELECT
-        SUM(CASE WHEN is_folder = 0 AND is_trashed = 0 THEN 1 ELSE 0 END) AS files,
-        SUM(CASE WHEN is_folder = 1 AND is_trashed = 0 THEN 1 ELSE 0 END) AS folders,
-        COALESCE(SUM(CASE WHEN is_folder = 0 AND is_trashed = 0 THEN size_bytes ELSE 0 END), 0) AS bytes
-      FROM fs_nodes
+        SUM(CASE WHEN n.is_folder = 0 AND n.is_trashed = 0 AND (n.source_chat_id IS NULL OR COALESCE(s.is_active, 0) = 1) THEN 1 ELSE 0 END) AS files,
+        SUM(CASE WHEN n.is_folder = 1 AND n.is_trashed = 0 THEN 1 ELSE 0 END) AS folders,
+        COALESCE(SUM(CASE WHEN n.is_folder = 0 AND n.is_trashed = 0 AND (n.source_chat_id IS NULL OR COALESCE(s.is_active, 0) = 1) THEN n.size_bytes ELSE 0 END), 0) AS bytes
+      FROM fs_nodes n
+      LEFT JOIN mounted_sources s ON n.source_chat_id = s.chat_id
     ''').first;
     return (
       totalFiles: (row['files'] as int?) ?? 0,
@@ -1171,7 +1454,7 @@ class LocalDatabase {
       'updated_at': DateTime.now().millisecondsSinceEpoch,
       'device_id': getMeta('device_id') ?? '',
       'mounted_sources': db
-          .select('SELECT * FROM mounted_sources WHERE is_active = 1')
+          .select('SELECT * FROM mounted_sources')
           .map((r) => Map<String, Object?>.from(r))
           .toList(),
       'fs_nodes': db
@@ -1370,8 +1653,11 @@ class LocalDatabase {
   /// Hydrates or merges a downloaded `tgramdrive_index.v1.db.gz` snapshot using
   /// revision comparison, cross-device auto-index deduplication, and
   /// Last-Write-Wins per node UUID with `(Conflict Copy)` preservation on folder
-  /// naming collisions (PRD FR-3.4 Scenario C).
-  void mergeCompressedSnapshot(List<int> gzipBytes) {
+  /// and file naming collisions (PRD FR-3.4 Scenario C).
+  ///
+  /// Returns any naming conflicts detected during merge so the UI can let the
+  /// user review and choose final names.
+  List<SyncNameConflict> mergeCompressedSnapshot(List<int> gzipBytes) {
     final decodedBytes = const GZipDecoder().decodeBytes(
       gzipBytes,
       verify: true,
@@ -1391,6 +1677,13 @@ class LocalDatabase {
     final localRev = revision;
     final localBaseRev = baseRevision;
     final hasLocalUnpushed = localRev > localBaseRev;
+    final rawConflicts = <({
+      String nodeId,
+      String originalName,
+      String resolvedName,
+      String? parentId,
+      bool isFolder,
+    })>[];
 
     // SQLite ignores `PRAGMA foreign_keys = OFF` inside an active transaction,
     // so toggle it around `_inTransaction` and always restore it in `finally`.
@@ -1402,32 +1695,65 @@ class LocalDatabase {
         for (final raw in remoteSources) {
           if (raw is! Map<String, dynamic>) continue;
           final r = raw;
-          db.execute(
-            '''
-            INSERT INTO mounted_sources(
-              chat_id, access_hash, title, source_type, can_post, can_delete,
-              member_count, file_count_hint, last_indexed_msg_id, is_active, added_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(chat_id) DO UPDATE SET
-              title = excluded.title,
-              can_post = excluded.can_post,
-              can_delete = excluded.can_delete,
-              is_active = excluded.is_active
-            ''',
-            [
-              r['chat_id'],
-              r['access_hash'] ?? 0,
-              r['title'],
-              r['source_type'] ?? 'channel',
-              r['can_post'] ?? 0,
-              r['can_delete'] ?? 0,
-              r['member_count'] ?? 0,
-              r['file_count_hint'] ?? 0,
-              r['last_indexed_msg_id'] ?? 0,
-              r['is_active'] ?? 1,
-              r['added_at'] ?? DateTime.now().millisecondsSinceEpoch,
-            ],
+          final chatId = (r['chat_id'] as num?)?.toInt();
+          if (chatId == null) continue;
+          final remoteSourceUpdated = (r['updated_at'] as num?)?.toInt() ?? 0;
+          final remoteIsActive = (r['is_active'] as num?)?.toInt() ?? 1;
+          final localSrcRows = db.select(
+            'SELECT is_active, updated_at FROM mounted_sources WHERE chat_id = ?',
+            [chatId],
           );
+          if (localSrcRows.isEmpty) {
+            db.execute(
+              '''
+              INSERT INTO mounted_sources(
+                chat_id, access_hash, title, source_type, can_post, can_delete,
+                member_count, file_count_hint, last_indexed_msg_id, is_active, added_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              ''',
+              [
+                chatId,
+                r['access_hash'] ?? 0,
+                r['title'],
+                r['source_type'] ?? 'channel',
+                r['can_post'] ?? 0,
+                r['can_delete'] ?? 0,
+                r['member_count'] ?? 0,
+                r['file_count_hint'] ?? 0,
+                r['last_indexed_msg_id'] ?? 0,
+                remoteIsActive,
+                r['added_at'] ?? DateTime.now().millisecondsSinceEpoch,
+                remoteSourceUpdated,
+              ],
+            );
+          } else {
+            final localSourceUpdated =
+                (localSrcRows.first['updated_at'] as num?)?.toInt() ?? 0;
+            final shouldTakeRemoteActive =
+                remoteSourceUpdated > localSourceUpdated ||
+                    (remoteSourceUpdated == 0 && localSourceUpdated == 0);
+            db.execute(
+              '''
+              UPDATE mounted_sources
+              SET title = ?,
+                  can_post = ?,
+                  can_delete = ?,
+                  is_active = CASE WHEN ? = 1 THEN ? ELSE is_active END,
+                  updated_at = CASE WHEN ? = 1 THEN ? ELSE updated_at END
+              WHERE chat_id = ?
+              ''',
+              [
+                r['title'],
+                r['can_post'] ?? 0,
+                r['can_delete'] ?? 0,
+                shouldTakeRemoteActive ? 1 : 0,
+                remoteIsActive,
+                shouldTakeRemoteActive ? 1 : 0,
+                remoteSourceUpdated,
+                chatId,
+              ],
+            );
+          }
         }
 
         final remoteTags = (data['tags'] as List<dynamic>? ?? const []);
@@ -1686,9 +2012,33 @@ class LocalDatabase {
             }
 
             var nodeName = safeBaseName;
-            if (isFolder &&
-                siblingNameExists(parentId: parentId, name: nodeName)) {
-              nodeName = '$nodeName (Conflict Copy)';
+            if (!remoteIsTrashed) {
+              final colliding = _findCollidingSibling(
+                parentId: parentId,
+                name: nodeName,
+                excludeNodeId: id,
+                onlyActiveSources: false,
+              );
+              final isConflict = colliding != null &&
+                  (isFolder ||
+                      colliding.isFolder ||
+                      !remoteNodeIds.contains(colliding.id));
+              if (isConflict) {
+                nodeName = suggestNonConflictingName(
+                  parentId: parentId,
+                  desiredName: safeBaseName,
+                  isFolder: isFolder,
+                  suffixLabel: 'Conflict Copy',
+                  excludeNodeIds: {id},
+                );
+                rawConflicts.add((
+                  nodeId: id,
+                  originalName: safeBaseName,
+                  resolvedName: nodeName,
+                  parentId: parentId,
+                  isFolder: isFolder,
+                ));
+              }
             }
             db.execute(
               '''
@@ -1721,6 +2071,35 @@ class LocalDatabase {
           } else {
             final localUpdated = (existing.first['updated_at'] as int?) ?? 0;
             if (remoteUpdated > localUpdated) {
+              var nodeName = safeBaseName;
+              if (!remoteIsTrashed) {
+                final colliding = _findCollidingSibling(
+                  parentId: parentId,
+                  name: nodeName,
+                  excludeNodeId: id,
+                  onlyActiveSources: false,
+                );
+                final isConflict = colliding != null &&
+                    (isFolder ||
+                        colliding.isFolder ||
+                        !remoteNodeIds.contains(colliding.id));
+                if (isConflict) {
+                  nodeName = suggestNonConflictingName(
+                    parentId: parentId,
+                    desiredName: safeBaseName,
+                    isFolder: isFolder,
+                    suffixLabel: 'Conflict Copy',
+                    excludeNodeIds: {id},
+                  );
+                  rawConflicts.add((
+                    nodeId: id,
+                    originalName: safeBaseName,
+                    resolvedName: nodeName,
+                    parentId: parentId,
+                    isFolder: isFolder,
+                  ));
+                }
+              }
               db.execute(
                 '''
                 UPDATE fs_nodes SET
@@ -1732,7 +2111,7 @@ class LocalDatabase {
                 [
                   parentId,
                   n['source_chat_id'],
-                  safeBaseName,
+                  nodeName,
                   n['mime_type'],
                   n['size_bytes'] ?? 0,
                   n['sha256'],
@@ -1755,14 +2134,16 @@ class LocalDatabase {
           final remappedId = idRemap[rawNodeId];
           if (remappedId != null) {
             final remoteFileId = b['telegram_file_id'];
-            if (remoteFileId != null) {
+            final remoteUniqueId = b['telegram_unique_id'];
+            if (remoteFileId != null || remoteUniqueId != null) {
               db.execute(
                 '''
                 UPDATE backing_messages
-                SET telegram_file_id = COALESCE(telegram_file_id, ?)
+                SET telegram_file_id = COALESCE(telegram_file_id, ?),
+                    telegram_unique_id = COALESCE(telegram_unique_id, ?)
                 WHERE node_id = ?
                 ''',
-                [remoteFileId, remappedId],
+                [remoteFileId, remoteUniqueId, remappedId],
               );
             }
             continue;
@@ -1770,10 +2151,17 @@ class LocalDatabase {
           if (!localNodeIds.contains(rawNodeId)) continue;
           db.execute(
             '''
-            INSERT OR REPLACE INTO backing_messages(node_id, chat_id, message_id, telegram_file_id)
-            VALUES (?, ?, ?, ?)
+            INSERT OR REPLACE INTO backing_messages(
+              node_id, chat_id, message_id, telegram_file_id, telegram_unique_id
+            ) VALUES (?, ?, ?, ?, ?)
             ''',
-            [rawNodeId, b['chat_id'], b['message_id'], b['telegram_file_id']],
+            [
+              rawNodeId,
+              b['chat_id'],
+              b['message_id'],
+              b['telegram_file_id'],
+              b['telegram_unique_id'],
+            ],
           );
         }
 
@@ -1822,6 +2210,17 @@ class LocalDatabase {
     }
 
     rebuildFtsIndex();
+    return [
+      for (final c in rawConflicts)
+        SyncNameConflict(
+          nodeId: c.nodeId,
+          originalName: c.originalName,
+          resolvedName: c.resolvedName,
+          parentId: c.parentId,
+          locationPath: computeVirtualPath(c.parentId),
+          isFolder: c.isFolder,
+        ),
+    ];
   }
 }
 

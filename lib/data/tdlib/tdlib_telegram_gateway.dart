@@ -663,39 +663,28 @@ class TdlibTelegramGateway implements TelegramGateway {
     final chatId = await _savedMessagesChatId();
     Map<String, dynamic>? targetMsg;
 
-    if (knownMessageId != null) {
-      try {
-        final msg = await _send({
-          '@type': 'getMessage',
-          'chat_id': chatId,
-          'message_id': knownMessageId,
-        });
-        if (_isSavedIndexDoc(msg)) targetMsg = msg;
-      } catch (_) {
-        targetMsg = null;
-      }
-    }
-
-    if (targetMsg == null) {
-      try {
-        final history = await _send({
-          '@type': 'getChatHistory',
-          'chat_id': chatId,
-          'from_message_id': 0,
-          'offset': 0,
-          'limit': 50,
-          'only_local': false,
-        });
-        for (final raw in (history['messages'] as List<dynamic>? ?? const [])) {
-          final m = raw as Map<String, dynamic>;
-          if (_isSavedIndexDoc(m)) {
-            targetMsg = m;
-            break;
-          }
+    // 1. Check recent Saved Messages from server first so edits or newer index
+    //    messages uploaded from other devices take precedence over stale local IDs.
+    try {
+      final history = await _send({
+        '@type': 'getChatHistory',
+        'chat_id': chatId,
+        'from_message_id': 0,
+        'offset': 0,
+        'limit': 50,
+        'only_local': false,
+      });
+      for (final raw in (history['messages'] as List<dynamic>? ?? const [])) {
+        final m = raw as Map<String, dynamic>;
+        if (_isSavedIndexDoc(m)) {
+          targetMsg = m;
+          break;
         }
-      } catch (_) {}
-    }
+      }
+    } catch (_) {}
 
+    // 2. Search Saved Messages documents on server (covers older history or
+    //    cases where user posted >50 messages after the index file).
     if (targetMsg == null) {
       for (final q in const ['tgramdrive_index', '']) {
         try {
@@ -717,6 +706,20 @@ class TdlibTelegramGateway implements TelegramGateway {
           }
           if (targetMsg != null) break;
         } catch (_) {}
+      }
+    }
+
+    // 3. Fallback to knownMessageId if neither history nor search returned it.
+    if (targetMsg == null && knownMessageId != null) {
+      try {
+        final msg = await _send({
+          '@type': 'getMessage',
+          'chat_id': chatId,
+          'message_id': knownMessageId,
+        });
+        if (_isSavedIndexDoc(msg)) targetMsg = msg;
+      } catch (_) {
+        targetMsg = null;
       }
     }
 
@@ -958,6 +961,8 @@ class TdlibTelegramGateway implements TelegramGateway {
       _sessionFileIds[(chatId, committedMsgId)] = uploadedFileId;
     }
     final dateSec = (committed['date'] as num?)?.toInt() ?? 0;
+    final remoteObj = fileObj?['remote'] as Map<String, dynamic>?;
+    final uniqueId = (remoteObj?['unique_id'] as String?)?.trim();
     return TelegramDiscoveredFile(
       chatId: chatId,
       messageId: committedMsgId,
@@ -967,6 +972,8 @@ class TdlibTelegramGateway implements TelegramGateway {
       createdAtMs:
           dateSec > 0 ? dateSec * 1000 : DateTime.now().millisecondsSinceEpoch,
       telegramFileId: fileObj?['id']?.toString(),
+      telegramUniqueId:
+          (uniqueId != null && uniqueId.isNotEmpty) ? uniqueId : null,
       caption: caption,
     );
   }
@@ -1657,5 +1664,57 @@ class TdlibTelegramGateway implements TelegramGateway {
     } catch (_) {
       return null;
     }
+  }
+
+  @override
+  Future<Uint8List?> downloadMyProfilePhoto() async {
+    try {
+      final me = await _send({'@type': 'getMe'});
+      final photo = me['profile_photo'] as Map<String, dynamic>?;
+      if (photo == null) return null;
+
+      final small = photo['small'] as Map<String, dynamic>?;
+      final smallFileId = (small?['id'] as num?)?.toInt();
+      if (smallFileId != null && smallFileId > 0) {
+        try {
+          final bytes = await _withFileLock<Uint8List?>(smallFileId, () async {
+            final local = small?['local'] as Map<String, dynamic>?;
+            final initialPath = local?['path'] as String?;
+            if (local?['is_downloading_completed'] == true &&
+                initialPath != null &&
+                initialPath.isNotEmpty) {
+              final f = File(initialPath);
+              if (await f.exists()) {
+                final b = await f.readAsBytes();
+                if (b.isNotEmpty) return b;
+              }
+            }
+            final downloaded = await _downloadWithRetry(
+              fileId: smallFileId,
+              offset: 0,
+              limit: 0,
+              timeout: const Duration(seconds: 15),
+              contextLabel: 'ProfilePhoto',
+            );
+            final path = downloaded['local']?['path'] as String?;
+            if (path != null && path.isNotEmpty) {
+              final f = File(path);
+              if (await f.exists()) {
+                final b = await f.readAsBytes();
+                if (b.isNotEmpty) return b;
+              }
+            }
+            return null;
+          });
+          if (bytes != null && bytes.isNotEmpty) return bytes;
+        } catch (_) {}
+      }
+
+      final miniB64 = photo['minithumbnail']?['data'] as String?;
+      if (miniB64 != null && miniB64.isNotEmpty) {
+        return base64Decode(miniB64);
+      }
+    } catch (_) {}
+    return null;
   }
 }

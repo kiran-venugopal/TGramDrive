@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS mounted_sources (
     file_count_hint INTEGER NOT NULL DEFAULT 0,
     last_indexed_msg_id INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
-    added_at INTEGER NOT NULL
+    added_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS fs_nodes (
@@ -53,7 +54,8 @@ CREATE TABLE IF NOT EXISTS backing_messages (
     node_id TEXT PRIMARY KEY REFERENCES fs_nodes(id) ON DELETE CASCADE,
     chat_id INTEGER NOT NULL,
     message_id INTEGER NOT NULL,
-    telegram_file_id TEXT
+    telegram_file_id TEXT,
+    telegram_unique_id TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_backing_messages_msg

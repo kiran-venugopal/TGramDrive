@@ -10,11 +10,38 @@ import 'router/app_providers.dart';
 import 'theme/tgram_colors.dart';
 import 'theme/tgram_theme.dart';
 
-class TGramDriveApp extends ConsumerWidget {
+class TGramDriveApp extends ConsumerStatefulWidget {
   const TGramDriveApp({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<TGramDriveApp> createState() => _TGramDriveAppState();
+}
+
+class _TGramDriveAppState extends ConsumerState<TGramDriveApp> {
+  late final AppLifecycleListener _lifecycleListener;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onResume: () {
+        final auth = ref.read(authProvider);
+        final workspace = ref.read(workspaceProvider);
+        if (auth.step == AuthStep.ready && workspace.initialized) {
+          ref.read(workspaceProvider.notifier).pullLatestRemoteIndexOnResume();
+        }
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycleListener.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     // Eagerly initialize share and app-link channels so cold-start intents
     // are captured and buffered while locked, signing in, or onboarding.
     ref.watch(shareHandlerProvider);
