@@ -1173,13 +1173,24 @@ class WorkspaceController extends Notifier<WorkspaceState> {
   }) async {
     final items = <UploadSourceItem>[];
     for (final pf in pickedFiles) {
-      final len = pf.lengthSync() ?? (await pf.length()) ?? 0;
-      items.add(UploadSourceItem(
-        fileName: pf.name,
-        sizeBytes: len,
-        localPath: kIsWeb ? null : pf.path,
-        bytes: kIsWeb ? await pf.readAsBytes() : null,
-      ));
+      if (kIsWeb || pf.path == null) {
+        final bytes = await pf.readAsBytes();
+        final syncLen = pf.lengthSync() ?? 0;
+        items.add(UploadSourceItem(
+          fileName: pf.name,
+          sizeBytes: bytes.isNotEmpty ? bytes.length : syncLen,
+          bytes: bytes,
+        ));
+      } else {
+        var len = pf.lengthSync() ?? 0;
+        if (len <= 0) len = (await pf.length()) ?? 0;
+        if (len <= 0) len = (await getPlatformFileSize(pf.path!)) ?? 0;
+        items.add(UploadSourceItem(
+          fileName: pf.name,
+          sizeBytes: len,
+          localPath: pf.path,
+        ));
+      }
     }
     await uploadItems(
       items: items,
@@ -1228,7 +1239,13 @@ class WorkspaceController extends Notifier<WorkspaceState> {
             : null);
 
     for (final item in items) {
-      final size = item.sizeBytes;
+      var size = item.sizeBytes;
+      if (size <= 0 && item.bytes != null && item.bytes!.isNotEmpty) {
+        size = item.bytes!.length;
+      }
+      if (size <= 0 && !kIsWeb && item.localPath != null) {
+        size = (await getPlatformFileSize(item.localPath!)) ?? 0;
+      }
       final name = item.fileName;
 
       if (size > maxBytes) {
@@ -1240,7 +1257,7 @@ class WorkspaceController extends Notifier<WorkspaceState> {
       }
 
       final taskId = Formatters.newUuidV7();
-      final task = TransferTask(
+      var task = TransferTask(
         id: taskId,
         fileName: name,
         direction: TransferDirection.upload,
@@ -1257,29 +1274,50 @@ class WorkspaceController extends Notifier<WorkspaceState> {
         if (bytes == null && item.localPath != null && kIsWeb) {
           bytes = await readPlatformFilePath(item.localPath!);
         }
+        if (size <= 0 && bytes != null && bytes.isNotEmpty) {
+          size = bytes.length;
+          task = task.copyWith(totalBytes: size);
+          _upsertTransfer(task);
+        }
 
         String? sha;
         TelegramDiscoveredFile uploaded;
         final started = DateTime.now();
+        var lastUpdate = DateTime.fromMillisecondsSinceEpoch(0);
+
+        void handleProgress(int sent, int total) {
+          final now = DateTime.now();
+          final effectiveTotal = total > 0 ? total : task.totalBytes;
+          final isDone = effectiveTotal > 0 && sent >= effectiveTotal;
+          if (!isDone && now.difference(lastUpdate).inMilliseconds < 100) {
+            return;
+          }
+          lastUpdate = now;
+          final secs = now.difference(started).inMilliseconds / 1000.0;
+          task = task.copyWith(
+            totalBytes: effectiveTotal,
+            transferredBytes: sent,
+            speedBytesPerSec: secs > 0 ? sent / secs : 0.0,
+            state: TransferState.running,
+          );
+          _upsertTransfer(task);
+        }
 
         if (!kIsWeb && item.localPath != null) {
           final fileBytes = await readPlatformFilePath(item.localPath!);
           if (fileBytes != null) {
+            if (size <= 0 && fileBytes.isNotEmpty) {
+              size = fileBytes.length;
+              task = task.copyWith(totalBytes: size);
+              _upsertTransfer(task);
+            }
             sha = sha256.convert(fileBytes).toString();
           }
           uploaded = await gateway.uploadDocument(
             chatId: targetChatId,
             localPath: item.localPath!,
             fileName: name,
-            onProgress: (sent, total) {
-              final secs =
-                  DateTime.now().difference(started).inMilliseconds / 1000.0;
-              _upsertTransfer(task.copyWith(
-                transferredBytes: sent,
-                speedBytesPerSec: secs > 0 ? sent / secs : 0.0,
-                state: TransferState.running,
-              ));
-            },
+            onProgress: handleProgress,
           );
         } else if (bytes != null) {
           sha = sha256.convert(bytes).toString();
@@ -1287,19 +1325,15 @@ class WorkspaceController extends Notifier<WorkspaceState> {
             chatId: targetChatId,
             bytes: bytes,
             fileName: name,
-            onProgress: (sent, total) {
-              final secs =
-                  DateTime.now().difference(started).inMilliseconds / 1000.0;
-              _upsertTransfer(task.copyWith(
-                transferredBytes: sent,
-                speedBytesPerSec: secs > 0 ? sent / secs : 0.0,
-                state: TransferState.running,
-              ));
-            },
+            onProgress: handleProgress,
           );
         } else {
           throw StateError('No readable file data for $name');
         }
+
+        final finalSize = uploaded.sizeBytes > 0
+            ? uploaded.sizeBytes
+            : (bytes != null && bytes.isNotEmpty ? bytes.length : size);
 
         db.upsertTelegramFile(
           parentId: destinationFolderId,
@@ -1309,14 +1343,15 @@ class WorkspaceController extends Notifier<WorkspaceState> {
           telegramUniqueId: uploaded.telegramUniqueId,
           name: name,
           mimeType: uploaded.mimeType,
-          sizeBytes: size,
+          sizeBytes: finalSize,
           sha256: sha,
           createdAt: uploaded.createdAtMs,
           relinkUnmounted: destinationFolderId == null,
         );
         _sync?.schedulePush();
         _upsertTransfer(task.copyWith(
-          transferredBytes: size,
+          totalBytes: finalSize,
+          transferredBytes: finalSize,
           state: TransferState.completed,
         ));
         refreshView();

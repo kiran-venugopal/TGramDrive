@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
@@ -21,14 +22,21 @@ import 'telegram_gateway.dart';
 /// Single process-wide background isolate calling TDLib's global `td_receive`.
 /// TDLib aborts (`Client.cpp:282`) if two threads call `td_receive` concurrently,
 /// so all `TdlibTelegramGateway` instances share one dispatcher keyed by `@client_id`.
+/// Uses [IsolateNameServer] so Flutter Hot Restart rebinds to the surviving loop
+/// and closes orphaned TDLib client IDs before creating a new client (preventing
+/// `td.binlog` file lock errors).
 class _TdlibReceiveDispatcher {
+  static const String _ctrlPortName = 'tgramdrive.tdlib.dispatcher_ctrl';
+
   static ReceivePort? _receivePort;
+  static SendPort? _ctrlPort;
   static Future<void>? _starting;
   static String? _isolateError;
   static final Map<int, void Function(Map<String, dynamic>)> _clients = {};
 
   static void register(int clientId, void Function(Map<String, dynamic>) handler) {
     _clients[clientId] = handler;
+    _ctrlPort?.send({'cmd': 'track', 'clientId': clientId});
     if (_isolateError != null) {
       handler({
         '@type': '_tgramdriveIsolateError',
@@ -40,25 +48,102 @@ class _TdlibReceiveDispatcher {
   static void unregister(int? clientId) {
     if (clientId != null) {
       _clients.remove(clientId);
+      _ctrlPort?.send({'cmd': 'untrack', 'clientId': clientId});
     }
   }
 
-  static Future<void> ensureStarted() {
+  static Future<void> ensureStarted({TdlibFfi? ffi}) {
     if (_receivePort != null) return Future.value();
     if (_starting != null) return _starting!;
-    _starting = _start();
+    _starting = _start(ffi).whenComplete(() {
+      if (_receivePort == null) _starting = null;
+    });
     return _starting!;
   }
 
-  static Future<void> _start() async {
+  static Future<void> _start(TdlibFfi? ffi) async {
     final port = ReceivePort();
     _receivePort = port;
     port.listen(_onRaw);
+
+    final existingCtrl = IsolateNameServer.lookupPortByName(_ctrlPortName);
+    if (existingCtrl != null) {
+      final orphans = await _tryRebind(existingCtrl, port.sendPort);
+      if (orphans != null) {
+        _ctrlPort = existingCtrl;
+        if (ffi != null && orphans.isNotEmpty) {
+          await _closeOrphanedClients(ffi, existingCtrl, orphans);
+        }
+        return;
+      }
+      IsolateNameServer.removePortNameMapping(_ctrlPortName);
+    }
+
+    final bootPort = ReceivePort();
     await Isolate.spawn(
       _tdlibReceiveLoop,
-      port.sendPort,
+      [bootPort.sendPort, port.sendPort],
       debugName: 'tdlib_receive_loop',
     );
+    final ctrlSendPort = await bootPort.first as SendPort;
+    bootPort.close();
+    IsolateNameServer.removePortNameMapping(_ctrlPortName);
+    IsolateNameServer.registerPortWithName(ctrlSendPort, _ctrlPortName);
+    _ctrlPort = ctrlSendPort;
+  }
+
+  static Future<List<int>?> _tryRebind(
+    SendPort ctrl,
+    SendPort newMainPort,
+  ) async {
+    final reply = ReceivePort();
+    try {
+      ctrl.send({
+        'cmd': 'rebind',
+        'mainPort': newMainPort,
+        'replyPort': reply.sendPort,
+      });
+      final res = await reply.first.timeout(const Duration(seconds: 1));
+      if (res is List) {
+        return res.whereType<num>().map((n) => n.toInt()).toList();
+      }
+    } catch (_) {
+      return null;
+    } finally {
+      reply.close();
+    }
+    return null;
+  }
+
+  static Future<void> _closeOrphanedClients(
+    TdlibFfi ffi,
+    SendPort ctrl,
+    List<int> orphanIds,
+  ) async {
+    await Future.wait(orphanIds.map((cid) async {
+      final closed = Completer<void>();
+      _clients[cid] = (msg) {
+        final type = msg['@type'] as String?;
+        if (type == 'updateAuthorizationState') {
+          final auth = msg['authorization_state'] as Map<String, dynamic>?;
+          if (auth?['@type'] == 'authorizationStateClosed' &&
+              !closed.isCompleted) {
+            closed.complete();
+          }
+        } else if (type == 'error' && !closed.isCompleted) {
+          closed.complete();
+        }
+      };
+      try {
+        ffi.send(cid, jsonEncode({'@type': 'close', '@extra': 'rebind_close_$cid'}));
+        await closed.future.timeout(const Duration(seconds: 5));
+      } catch (_) {
+        // Ignore timeout if orphaned client was already closing or uninitialized.
+      } finally {
+        _clients.remove(cid);
+        ctrl.send({'cmd': 'untrack', 'clientId': cid});
+      }
+    }));
   }
 
   static void _onRaw(dynamic raw) {
@@ -84,11 +169,37 @@ class _TdlibReceiveDispatcher {
     }
   }
 
-  static void _tdlibReceiveLoop(SendPort mainPort) {
+  static Future<void> _tdlibReceiveLoop(List<dynamic> initArgs) async {
+    final bootReply = initArgs[0] as SendPort;
+    var activeMainPort = initArgs[1] as SendPort;
+    final trackedClients = <int>{};
+    final ctrlPort = ReceivePort();
+    ctrlPort.listen((cmdMsg) {
+      if (cmdMsg is! Map) return;
+      switch (cmdMsg['cmd']) {
+        case 'rebind':
+          final nextPort = cmdMsg['mainPort'];
+          final replyPort = cmdMsg['replyPort'];
+          if (nextPort is SendPort) {
+            activeMainPort = nextPort;
+          }
+          if (replyPort is SendPort) {
+            replyPort.send(trackedClients.toList());
+          }
+        case 'track':
+          final cid = cmdMsg['clientId'];
+          if (cid is int) trackedClients.add(cid);
+        case 'untrack':
+          final cid = cmdMsg['clientId'];
+          if (cid is int) trackedClients.remove(cid);
+      }
+    });
+    bootReply.send(ctrlPort.sendPort);
+
     try {
       final ffi = TdlibFfi.tryLoad();
       if (ffi == null) {
-        mainPort.send(jsonEncode({
+        activeMainPort.send(jsonEncode({
           '@type': '_tgramdriveIsolateError',
           'message':
               'Native TDLib library (libtdjson) could not be loaded in background isolate.',
@@ -96,13 +207,17 @@ class _TdlibReceiveDispatcher {
         return;
       }
       while (true) {
-        final raw = ffi.receive(0.5);
-        if (raw != null && raw.isNotEmpty) {
-          mainPort.send(raw);
+        var raw = ffi.receive(0.05);
+        var drained = 0;
+        while (raw != null && raw.isNotEmpty) {
+          activeMainPort.send(raw);
+          if (++drained >= 64) break;
+          raw = ffi.receive(0.0);
         }
+        await Future<void>.delayed(Duration.zero);
       }
     } catch (e) {
-      mainPort.send(jsonEncode({
+      activeMainPort.send(jsonEncode({
         '@type': '_tgramdriveIsolateError',
         'message': 'TDLib receive loop failed: $e',
       }));
@@ -180,10 +295,10 @@ class TdlibTelegramGateway implements TelegramGateway {
       'new_verbosity_level': 1,
     }));
 
+    await _TdlibReceiveDispatcher.ensureStarted(ffi: _ffi);
     final cid = _ffi.createClientId();
     _clientId = cid;
     _TdlibReceiveDispatcher.register(cid, _handleIncomingMessage);
-    await _TdlibReceiveDispatcher.ensureStarted();
 
     // Trigger initial authorizationStateWaitTdlibParameters update
     try {
@@ -931,6 +1046,7 @@ class TdlibTelegramGateway implements TelegramGateway {
     void Function(int sentBytes, int totalBytes)? onProgress,
   }) async {
     final totalBytes = await File(localPath).length();
+    onProgress?.call(0, totalBytes);
     final sent = await _sendWithDocumentSchemaFallback(
       (inputContent) => {
         '@type': 'sendMessage',
@@ -944,17 +1060,51 @@ class TdlibTelegramGateway implements TelegramGateway {
       localPath: localPath,
       captionText: caption ?? fileName,
     );
-    final committed = await _awaitCommittedMessage(
-      sent,
-      timeout: const Duration(hours: 4),
-      requireCommitted: true,
-    );
+
+    final sentFileId = _extractPrimaryFileIdFromMessage(sent);
+    StreamController<Map<String, dynamic>>? uploadController;
+    StreamSubscription<Map<String, dynamic>>? uploadSub;
+    if (sentFileId != null &&
+        sentFileId > 0 &&
+        sent['sending_state'] != null) {
+      uploadController = StreamController<Map<String, dynamic>>.broadcast();
+      _fileUpdateStreams[sentFileId] = uploadController;
+      uploadSub = uploadController.stream.listen((f) {
+        final remote = f['remote'] as Map<String, dynamic>? ?? const {};
+        final uploaded = (remote['uploaded_size'] as num?)?.toInt() ?? 0;
+        final reportedTotal = tdlibFileSizeOf(f);
+        final effectiveTotal = totalBytes > 0 ? totalBytes : reportedTotal;
+        onProgress?.call(
+          effectiveTotal > 0 ? min(uploaded, effectiveTotal) : uploaded,
+          effectiveTotal,
+        );
+      });
+    }
+
+    final Map<String, dynamic> committed;
+    try {
+      committed = await _awaitCommittedMessage(
+        sent,
+        timeout: const Duration(hours: 4),
+        requireCommitted: true,
+      );
+    } finally {
+      await uploadSub?.cancel();
+      if (sentFileId != null &&
+          identical(_fileUpdateStreams[sentFileId], uploadController)) {
+        _fileUpdateStreams.remove(sentFileId);
+      }
+      await uploadController?.close();
+    }
+
     if (committed['sending_state'] != null) {
       throw StateError('Uploaded message was not committed by Telegram.');
     }
-    onProgress?.call(totalBytes, totalBytes);
     final doc = committed['content']?['document'] as Map<String, dynamic>?;
     final fileObj = doc?['document'] as Map<String, dynamic>?;
+    final committedSize = fileObj != null ? tdlibFileSizeOf(fileObj) : 0;
+    final effectiveTotal = totalBytes > 0 ? totalBytes : committedSize;
+    onProgress?.call(effectiveTotal, effectiveTotal);
     final committedMsgId = (committed['id'] as num).toInt();
     final uploadedFileId = (fileObj?['id'] as num?)?.toInt();
     if (uploadedFileId != null && uploadedFileId > 0) {
@@ -968,7 +1118,7 @@ class TdlibTelegramGateway implements TelegramGateway {
       messageId: committedMsgId,
       name: fileName,
       mimeType: doc?['mime_type'] as String? ?? 'application/octet-stream',
-      sizeBytes: totalBytes,
+      sizeBytes: effectiveTotal,
       createdAtMs:
           dateSec > 0 ? dateSec * 1000 : DateTime.now().millisecondsSinceEpoch,
       telegramFileId: fileObj?['id']?.toString(),

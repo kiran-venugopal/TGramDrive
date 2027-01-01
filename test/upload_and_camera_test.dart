@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 // ignore: depend_on_referenced_packages
 import 'package:camera_platform_interface/camera_platform_interface.dart';
@@ -14,7 +15,11 @@ import 'package:tgramdrive/app/app.dart';
 import 'package:tgramdrive/app/router/app_providers.dart';
 import 'package:tgramdrive/core/security/secure_store.dart';
 import 'package:tgramdrive/data/models/auth_state.dart';
+import 'package:tgramdrive/data/models/fs_node.dart';
 import 'package:tgramdrive/data/models/source_channel.dart';
+import 'package:tgramdrive/data/models/transfer_task.dart';
+import 'package:tgramdrive/data/tdlib/demo_telegram_gateway.dart';
+import 'package:tgramdrive/data/tdlib/telegram_gateway.dart';
 import 'package:tgramdrive/ui/widgets/camera_capture_dialog.dart';
 
 class _StubReadyAuthController extends AuthController {
@@ -66,6 +71,7 @@ base class _FakePlatformFile extends PlatformFile {
     required this.name,
     required this.uri,
     required this.bytes,
+    this.reportedLength,
   });
 
   @override
@@ -75,15 +81,16 @@ base class _FakePlatformFile extends PlatformFile {
   final Uri uri;
 
   final Uint8List bytes;
+  final int? reportedLength;
 
   @override
   XFile get xFile => XFile.fromData(bytes, name: name);
 
   @override
-  int? lengthSync() => bytes.length;
+  int? lengthSync() => reportedLength ?? bytes.length;
 
   @override
-  Future<int?> length() async => bytes.length;
+  Future<int?> length() async => reportedLength ?? bytes.length;
 
   @override
   Future<Uint8List> readAsBytes() async => bytes;
@@ -664,4 +671,156 @@ void main() {
     expect(find.byType(CameraCaptureDialog), findsOneWidget);
     debugDefaultTargetPlatformOverride = null;
   });
+
+  testWidgets(
+      'Mobile Upload resolves true byte size when PlatformFile.lengthSync reports 0',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+
+    FilePickerPlatform.instance = _FakeFilePickerPlatform(
+      filesToReturn: [
+        _FakePlatformFile(
+          name: 'saf_doc.pdf',
+          uri: Uri.parse('content://com.android.providers/saf_doc.pdf'),
+          bytes: Uint8List.fromList(List<int>.filled(4096, 7)),
+          reportedLength: 0,
+        ),
+      ],
+    );
+
+    final workspace = _StubUploadWorkspaceController();
+    await tester.pumpWidget(_buildTestApp(workspace));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('add_fab_button')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Upload file'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Upload 1 file'), findsOneWidget);
+    await tester.tap(find.text('Upload to Root folder'));
+    await tester.pumpAndSettle();
+
+    expect(workspace.lastUploadedItems, hasLength(1));
+    expect(workspace.lastUploadedItems!.first.fileName, 'saf_doc.pdf');
+    expect(workspace.lastUploadedItems!.first.sizeBytes, 4096);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  test(
+      'WorkspaceController.uploadItems streams progress and persists non-zero size when UploadSourceItem starts at 0',
+      () async {
+    final tmpDir = await Directory.systemTemp.createTemp('tgramdrive_upload_');
+    final tmpFile = File('${tmpDir.path}/local_video.mp4');
+    await tmpFile.writeAsBytes(List<int>.filled(8192, 42));
+    addTearDown(() async {
+      if (await tmpDir.exists()) {
+        await tmpDir.delete(recursive: true);
+      }
+      final accountDir = Directory('${Directory.systemTemp.path}/accounts/888901');
+      if (await accountDir.exists()) {
+        await accountDir.delete(recursive: true);
+      }
+    });
+
+    final gateway = _ProgressUploadGateway();
+    addTearDown(gateway.dispose);
+
+    final container = ProviderContainer(
+      overrides: [
+        secureStoreProvider.overrideWithValue(SecureStore(MemorySecretStore())),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final ctrl = container.read(workspaceProvider.notifier);
+    await ctrl.attachSession(
+      user: const TelegramUser(id: 888901, firstName: 'Upload', lastName: 'Tester'),
+      gateway: gateway,
+    );
+    ctrl.db!.setMountedSources(const [
+      SourceChannel(
+        chatId: 888901,
+        accessHash: 0,
+        title: 'Saved Messages',
+        sourceType: SourceType.savedMessages,
+        canPost: true,
+        canDelete: true,
+      ),
+    ]);
+
+    final observedTransfers = <TransferTask>[];
+    final sub = container.listen(
+      workspaceProvider.select((s) => s.transfers),
+      (_, next) {
+        if (next.isNotEmpty) {
+          observedTransfers.add(next.first);
+        }
+      },
+    );
+    addTearDown(sub.close);
+
+    await ctrl.uploadItems(
+      items: [
+        UploadSourceItem(
+          fileName: 'local_video.mp4',
+          sizeBytes: 0,
+          localPath: tmpFile.path,
+        ),
+      ],
+      targetChatId: 888901,
+    );
+
+    expect(
+      observedTransfers.any(
+        (t) =>
+            t.state == TransferState.running &&
+            t.totalBytes == 8192 &&
+            t.transferredBytes == 4096,
+      ),
+      isTrue,
+    );
+    expect(
+      observedTransfers.last.state,
+      TransferState.completed,
+    );
+    expect(observedTransfers.last.totalBytes, 8192);
+    expect(observedTransfers.last.transferredBytes, 8192);
+
+    final savedNodes = ctrl.db!.listNodes(section: VirtualNavSection.allFiles);
+    expect(savedNodes, hasLength(1));
+    expect(savedNodes.first.name, 'local_video.mp4');
+    expect(savedNodes.first.sizeBytes, 8192);
+  });
+}
+
+class _ProgressUploadGateway extends DemoTelegramGateway {
+  @override
+  Future<TelegramDiscoveredFile> uploadDocument({
+    required int chatId,
+    required String localPath,
+    required String fileName,
+    String? caption,
+    void Function(int sentBytes, int totalBytes)? onProgress,
+  }) async {
+    final len = await File(localPath).length();
+    onProgress?.call(0, len);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    onProgress?.call(len ~/ 2, len);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    onProgress?.call(len, len);
+    return TelegramDiscoveredFile(
+      chatId: chatId,
+      messageId: 9901,
+      name: fileName,
+      mimeType: 'video/mp4',
+      sizeBytes: len,
+      createdAtMs: DateTime.now().millisecondsSinceEpoch,
+      telegramFileId: 'fid_9901',
+      telegramUniqueId: 'uid_9901',
+    );
+  }
 }

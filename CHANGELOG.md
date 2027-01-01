@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ensured cloud-synced Saved Messages index lookup prioritizes the latest server history/search state on app startup and resume (`AppLifecycleListener`).
 - Fixed scrolled mobile top bar so menu and profile buttons float over scrolling content without a black background bar and taps pass cleanly through the transparent area between buttons.
 - Fixed SQLite schema migration order for `idx_backing_messages_unique` on existing databases and `ListTile` `Material` ancestor ink-splash assertions.
+- Fixed local file uploads reporting `0` byte sizes (including Android SAF `content://` picks) and streamed live TDLib upload progress across Files, Media Gallery, and Search views.
+- Fixed Flutter Hot Restart `td.binlog` lock errors by rebinding `_TdlibReceiveDispatcher` via `IsolateNameServer` and closing orphaned TDLib clients before initialization.
 
 ## [1.0.4] - 2026-12-23
 

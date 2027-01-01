@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import '../../app/router/app_providers.dart';
 import '../../app/theme/tgram_colors.dart';
 import '../../app/theme/tgram_typography.dart';
+import '../../core/platform/platform_bridge.dart';
 import '../../core/utils/app_logger.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/models/fs_node.dart';
@@ -247,26 +248,22 @@ class _WorkspaceScreenState extends ConsumerState<WorkspaceScreen> {
       final files = await FilePicker.pickFiles(type: fileType);
       if (files.isEmpty) return;
       for (final f in files) {
-        if (kIsWeb) {
+        if (kIsWeb || f.path == null) {
           final bytes = await f.readAsBytes();
+          final syncLen = f.lengthSync() ?? 0;
           items.add(UploadSourceItem(
             fileName: f.name,
-            sizeBytes: f.lengthSync() ?? bytes.length,
+            sizeBytes: bytes.isNotEmpty ? bytes.length : syncLen,
             bytes: bytes,
           ));
-        } else if (f.path != null) {
-          final size = f.lengthSync() ?? (await f.length()) ?? 0;
+        } else {
+          var size = f.lengthSync() ?? 0;
+          if (size <= 0) size = (await f.length()) ?? 0;
+          if (size <= 0) size = (await getPlatformFileSize(f.path!)) ?? 0;
           items.add(UploadSourceItem(
             fileName: f.name,
             sizeBytes: size,
             localPath: f.path,
-          ));
-        } else {
-          final bytes = await f.readAsBytes();
-          items.add(UploadSourceItem(
-            fileName: f.name,
-            sizeBytes: f.lengthSync() ?? bytes.length,
-            bytes: bytes,
           ));
         }
       }
